@@ -302,7 +302,9 @@ function App() {
     const wakeTimer = window.setTimeout(() => {
       if (!cancelled) setBackendPhase('waking')
     }, 1200)
-    listSessions(() => setBackendPhase('waking'))
+    listSessions(() => {
+      if (!cancelled) setBackendPhase('waking')
+    })
       .then((items) => {
         if (cancelled) return
         window.clearTimeout(wakeTimer)
@@ -590,7 +592,7 @@ function App() {
     )
   }
 
-  const startupError = sessionError || (!timeline && replay.error)
+  const startupError = !timeline && (sessionError || replay.error)
   if (startupError && mode === 'replay' && !state && !catalogOpen) {
     return (
       <div className="error-screen feed-error" role="alert">
@@ -992,7 +994,7 @@ function App() {
         </div>
       )}
 
-      {backendPhase !== 'ready' && mode === 'replay' && (
+      {backendPhase !== 'ready' && mode === 'replay' && !timeline && !state && !catalogOpen && (
         <div className="error-screen wake-screen" role="status" aria-live="polite">
           <div>
             <span className="wake-pulse" />
