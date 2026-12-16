@@ -1,18 +1,7 @@
-/**
- * Green-flag flash logic.
- *
- * Shows a short banner (~4 s session-time) ONLY:
- *   - at race start (atMs < 4000 ms)
- *   - when a GREEN marker from the markers list falls within 4 s before current atMs
- *
- * This is deterministic at any scrub position (no wall-clock timers), uses the
- * pre-loaded markers array from useReplay.
- */
 import { useMemo } from 'react'
 import type { RaceMarker } from '../../api/types'
 
 const GREEN_FLASH_MS = 4000
-// Cars line up on the grid this long before lights-out (matches main.tsx rows gate).
 const GRID_FORM_MS = 10000
 
 export type GreenFlag = {
@@ -23,12 +12,12 @@ export type GreenFlag = {
 export function useGreenFlag(
   atMs: number,
   markers: RaceMarker[],
-  lightsOutMs = 0,
+  lightsOutMs: number | null = null,
 ): GreenFlag {
   const result = useMemo(() => {
     // Pre-start window (formation lap → on the grid → lights out). All display
     // times are non-negative; lights-out is at lightsOutMs.
-    if (lightsOutMs > 0 && atMs < lightsOutMs) {
+    if (lightsOutMs != null && lightsOutMs > 0 && atMs < lightsOutMs) {
       if (atMs < lightsOutMs - GRID_FORM_MS) {
         return { greenFlag: true, greenFlagText: 'FORMATION LAP' }
       }
@@ -36,7 +25,7 @@ export function useGreenFlag(
     }
 
     // Race start flash (lights out)
-    if (atMs >= lightsOutMs && atMs < lightsOutMs + GREEN_FLASH_MS) {
+    if (lightsOutMs != null && atMs >= lightsOutMs && atMs < lightsOutMs + GREEN_FLASH_MS) {
       return { greenFlag: true, greenFlagText: 'LIGHTS OUT' }
     }
 

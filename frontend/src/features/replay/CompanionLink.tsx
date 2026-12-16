@@ -39,7 +39,7 @@ export function CompanionLink({ target, lang = 'en' }: { target: PocketTarget | 
     <div className="companion-link">
       <button ref={trigger} type="button" className="companion-trigger" onClick={() => { setHandoff(target); setCopied(null); setOpen(true) }} aria-haspopup="dialog" aria-expanded={open}>
         <span className="companion-dot is-linked" aria-hidden="true" />
-        <span>{(lang === 'ru' ? 'ОТКРЫТЬ В POCKET' : 'OPEN IN POCKET')}</span>
+        <span>Pocket</span>
       </button>
       {open && <div className="companion-overlay">
         <button type="button" className="companion-backdrop" onClick={() => setOpen(false)} aria-label={(lang === 'ru' ? 'Закрыть передачу в Pocket' : 'Close Pocket handoff')} />

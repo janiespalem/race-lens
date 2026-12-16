@@ -35,6 +35,7 @@ function projectedGap(gap: number | null, lang: Lang): string {
 
 export const ForecastStrip = React.memo(function ForecastStrip({ lang = 'en', sessionId, atMs, live }: Props) {
   const [forecast, setForecast] = useState<Forecast | null>(null)
+  const [unavailable,setUnavailable]=useState(false)
   const lastFetch = useRef(0)
 
   useEffect(() => {
@@ -47,8 +48,8 @@ export const ForecastStrip = React.memo(function ForecastStrip({ lang = 'en', se
     const run = () => {
       lastFetch.current = Date.now()
       const req = live ? getLiveForecast(10) : sessionId ? getForecast(sessionId, atMs, 10) : null
-      req?.then((value) => { if (!cancelled) setForecast(value) })
-        .catch(() => { if (!cancelled) setForecast(null) })
+      req?.then((value) => { if (!cancelled){ setForecast(value);setUnavailable(false)} })
+        .catch(() => { if (!cancelled){setForecast(null);setUnavailable(true)} })
     }
     const elapsed = Date.now() - lastFetch.current
     if (elapsed >= THROTTLE_MS) {
@@ -59,7 +60,7 @@ export const ForecastStrip = React.memo(function ForecastStrip({ lang = 'en', se
     return () => { cancelled = true; clearTimeout(t) }
   }, [sessionId, atMs, live])
 
-  if (!forecast) return null
+  if (!forecast) return <p role="status">{lang==='ru'?(unavailable?'Прогноз недоступен':'Расчёт прогноза…'):(unavailable?'Forecast unavailable':'Calculating outlook…')}</p>
 
   const top = forecast.projected_order.slice(0, TOP_N)
   const movers = Object.entries(forecast.projected)

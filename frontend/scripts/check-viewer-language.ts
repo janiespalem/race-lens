@@ -81,10 +81,10 @@ test('EN → RU → EN renders shell, controls and selection without changing pl
     assert.match(transport, /value="30000"/)
     assert.match(transport, /deck-transport is-playing/)
     assert.match(timing, /aria-pressed="true"/)
-    assert.match(top, lang === 'ru' ? /СЛОИ/ : /LAYERS/)
+    assert.match(top, lang === 'ru' ? /Вид/ : /View/)
     assert.match(top, lang === 'ru' ? /Гонка/ : /Race/)
     assert.match(transport, lang === 'ru' ? /Приостановить повтор/ : /Pause replay/)
-    assert.match(timing, lang === 'ru' ? /ХРОНОМЕТРАЖ/ : /TIMING/)
+    assert.match(timing, lang === 'ru' ? /Позиции/ : /Positions/)
     return top + transport + timing
   })
   assert.equal(outputs[0], outputs[2])
@@ -118,17 +118,17 @@ test('Live and unknown/loading copy follow lang while official source and transc
 
 test('all App viewer call sites pass the existing lang selection', () => {
   const app = ts.createSourceFile('main.tsx', readFileSync(resolve(root, 'main.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
-  const viewers = new Set(['TimingTower', 'BattleIntelligence', 'TrackMap', 'FocusPanel', 'InsightPanel', 'RaceFeed', 'StintTimeline', 'ForecastStrip', 'SessionCatalog', 'CompanionLink', 'LiveLobby', 'StatusStrip', 'WorkspaceGrid', 'ReplayDeck'])
-  let checked = 0
+  const viewers = new Set(['TimingTower', 'BattleIntelligence', 'TrackMap', 'FocusPanel', 'InsightPanel', 'RaceFeed', 'StintTimeline', 'ForecastStrip', 'SessionCatalog', 'CompanionLink', 'LiveLobby', 'StatusStrip', 'WorkspaceGrid', 'ReplayDeck', 'LapReview', 'TopBar', 'SettingsDrawer', 'BroadcastOverlay'])
+  const checked = new Set<string>()
   const visit = (node: ts.Node) => {
     if (ts.isJsxSelfClosingElement(node) && viewers.has(node.tagName.getText(app))) {
       assert.ok(node.attributes.properties.some((attr) => ts.isJsxAttribute(attr) && attr.name.getText(app) === 'lang'), node.tagName.getText(app))
-      checked++
+      checked.add(node.tagName.getText(app))
     }
     ts.forEachChild(node, visit)
   }
   visit(app)
-  assert.ok(checked > 20)
+  assert.deepEqual(checked,viewers)
 })
 
 test('custom workspace hide controls and settings headings render localized text', () => {

@@ -482,7 +482,7 @@ export const InsightPanel = React.memo(function InsightPanel({ lang = 'en', insi
   return (
     <div className="col col-insights">
       <div className="label">{lang === 'ru' ? 'ЗА ЧЕМ СЛЕДИТЬ' : 'WHAT TO WATCH'}</div>
-      <div className="ins-filter">
+      <details><summary>{lang==='ru'?'Фильтр аналитики':'Filter insights'}</summary><div className="ins-filter">
         {TYPE_LABELS.map(([prefix, label]) => (
           <button
             key={prefix}
@@ -495,6 +495,7 @@ export const InsightPanel = React.memo(function InsightPanel({ lang = 'en', insi
           </button>
         ))}
       </div>
+      </details>
       {scPitDrivers.length > 0 && (
         <ScPitWindowCard lang={lang} drivers={scPitDrivers} />
       )}

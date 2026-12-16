@@ -1,6 +1,9 @@
-import type { Lang } from './features/replay/replayTypes'
+import { LapReview } from './features/replay/LapReview'
+import { episode, eventDrivers, isRace, timingOrder, reconcileTiming } from './lib/review'
+import { formatWeather, formatWeatherAge } from './lib/weather'
+import { writePersisted } from './features/replay/replayTypes'
 import { viewerError } from './lib/viewerError'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { getCapabilities, listSessions, liveStart, liveStatus, liveStop } from './api/client'
 import type { LiveStatusResult } from './api/client'
@@ -42,74 +45,19 @@ import {
 } from './features/replay/workspace'
 import type { DeskMode, MobileCenter, WorkspaceLayout } from './features/replay/workspace'
 import { useReplay } from './features/replay/useReplay'
-import { lapAtTime, sessionLabel } from './lib/format'
+import { lapAtTime, lastRecordedLap, sessionLabel } from './lib/format'
 import { focusDriverIds } from './lib/insightFocus'
 import { liveLifecycle, livePresentation } from './lib/liveStatus'
 import './style.css'
 import './styles/dashboard.css'
-import './styles/responsive.css'
 import './styles/features.css'
+import './styles/responsive.css'
 import 'react-grid-layout/css/styles.css'
 import 'react-resizable/css/styles.css'
 
-// ── Live status pill ──────────────────────────────────────────────────────────
-
-function LiveStatusPill({
-  presentation,
-}: {
-  presentation: ReturnType<typeof livePresentation>
-}) {
-  return (
-    <>
-      <span className={`live-pill live-pill-${presentation.phase}`}>
-        {presentation.badge}
-      </span>
-      <span className="live-status-detail">{presentation.detail}</span>
-    </>
-  )
-}
-
-// ── Center bottom segment tabs ────────────────────────────────────────────────
-
-type CenterTab = 'FEED' | 'PACE' | 'STRATEGY'
-
-type CenterTabsProps = {
-  lang: Lang
-  activeTab: CenterTab
-  showForecast: boolean
-  showStrategy: boolean
-  onTab: (t: CenterTab) => void
-}
-
-function CenterTabs({ lang, activeTab, showForecast, showStrategy, onTab }: CenterTabsProps) {
-  const tabs: CenterTab[] = ['FEED']
-  if (showStrategy) tabs.push('STRATEGY')
-  if (showForecast) tabs.push('PACE')
-  if (tabs.length <= 1) return null
-  return (
-    <div className="ctr-tabs">
-      {tabs.map((t) => (
-        <button
-          key={t}
-          type="button"
-          className={`ctr-tab${activeTab === t ? ' ctr-tab-on' : ''}`}
-          onClick={() => onTab(t)}
-        >{tabLabel(t, lang)}</button>
-      ))}
-    </div>
-  )
-}
-
-// ── App ───────────────────────────────────────────────────────────────────────
-
+type CenterTab = 'REVIEW' | 'STRATEGY' | 'PACE' | 'BATTLES'
 type AppMode = 'replay' | 'live'
-type MobTab = 'TIMING' | 'MAP' | 'INSIGHTS' | 'FEED'
-const MOB_TABS: MobTab[] = ['TIMING', 'MAP', 'INSIGHTS', 'FEED']
-const tabLabel = (tab: string, lang: Lang): string => lang === 'ru' ? ({
-  TIMING: 'ХРОНОМЕТРАЖ', MAP: 'КАРТА', INSIGHTS: 'АНАЛИТИКА', FEED: 'ЛЕНТА',
-  PACE: 'ТЕМП', STRATEGY: 'СТРАТЕГИЯ', BATTLES: 'БОРЬБА', TRACK: 'ТРАССА',
-}[tab] ?? tab) : tab
-
+type MobTab = 'TIMING' | 'FEED' | 'INSIGHTS'
 function useDesktopWorkspace() {
   const [desktop, setDesktop] = useState(() => window.matchMedia('(min-width: 1025px)').matches)
   useEffect(() => {
@@ -122,17 +70,23 @@ function useDesktopWorkspace() {
 }
 
 function App() {
-  const initialPocket = useMemo(() => parsePocketLink(new URL(window.location.href)), [])
+  const initialPocket = useMemo(() => {
+    const url = new URL(window.location.href)
+    if (url.pathname === '/pocket' && ['localhost', '127.0.0.1'].includes(url.hostname))
+      return parsePocketLink(new URL(url.pathname + url.search, 'https://race-lens.onrender.com'))
+    return parsePocketLink(url)
+  }, [])
   const initialPocketBoot = useMemo(() => pocketBootstrap(initialPocket), [initialPocket])
   const initialPocketLive = initialPocketBoot.attachLive
   const initialParams = useMemo(() => new URLSearchParams(window.location.search), [])
   const initialCatalogId = initialParams.get('catalog')
-  const initialSessionId = initialPocketLive ? null : initialPocketBoot.initialSessionId ?? initialParams.get('session')
-  const initialCatalogSeason = initialCatalogId && /^\d{4}-/.test(initialCatalogId)
-    ? Number(initialCatalogId.slice(0, 4))
-    : undefined
+  const initialSessionId = initialPocketLive
+    ? null
+    : (initialPocketBoot.initialSessionId ?? initialParams.get('session'))
+  const initialCatalogSeason =
+    initialCatalogId && /^\d{4}-/.test(initialCatalogId) ? Number(initialCatalogId.slice(0, 4)) : undefined
   const [mode, setMode] = useState<AppMode>(initialPocket?.mode ?? 'replay')
-  const [mobTab, setMobTab] = useState<MobTab>('MAP')
+  const [mobTab, setMobTab] = useState<MobTab>('TIMING')
   const [workspaces, setWorkspaces] = useState(readWorkspaces)
   const [deskPreferences, setDeskPreferences] = useState(readDeskPreferences)
   const [workspaceDraft, setWorkspaceDraft] = useState<WorkspaceLayout | null>(null)
@@ -141,7 +95,9 @@ function App() {
   const [catalogOpen, setCatalogOpen] = useState(Boolean(initialCatalogId) && !initialPocketLive)
   const [sessionId, setSessionId] = useState<string | null>(initialSessionId)
   const [readyReplayIds, setReadyReplayIds] = useState<string[]>([])
-  const [replayPinned, setReplayPinned] = useState(initialPocketLive ? false : initialPocketBoot.replayPinned || Boolean(initialParams.get('session')))
+  const [replayPinned, setReplayPinned] = useState(
+    initialPocketLive ? false : initialPocketBoot.replayPinned || Boolean(initialParams.get('session')),
+  )
   const [sessionNotice, setSessionNotice] = useState<string | null>(null)
   const [sessionError, setSessionError] = useState<string | null>(null)
   const [backendPhase, setBackendPhase] = useState<'connecting' | 'waking' | 'ready'>('connecting')
@@ -159,14 +115,20 @@ function App() {
   const desk = deskPreferences[mode]
   const customEditing = workspaceDraft !== null
   const customWorkspace = workspaceDraft ?? workspace
-  const handleWorkspace = useCallback((layout: typeof workspace) => {
-    setWorkspaces(writeWorkspace(mode, layout))
-  }, [mode])
-  const handleDeskChange = useCallback((next: DeskMode) => {
-    if (next === desk) return
-    setWorkspaceDraft(null)
-    setDeskPreferences(writeDeskPreference(mode, next))
-  }, [desk, mode])
+  const handleWorkspace = useCallback(
+    (layout: typeof workspace) => {
+      setWorkspaces(writeWorkspace(mode, layout))
+    },
+    [mode],
+  )
+  const handleDeskChange = useCallback(
+    (next: DeskMode) => {
+      if (next === desk) return
+      setWorkspaceDraft(null)
+      setDeskPreferences(writeDeskPreference(mode, next))
+    },
+    [desk, mode],
+  )
   const handleEditCustom = useCallback(() => {
     if (workspaceDraft) return
     setWorkspaceDraft(workspace)
@@ -190,11 +152,11 @@ function App() {
   // VOICE alerts — speak flags/fastest laps/passes from the feed
   const [voice, setVoice] = useState(false)
   // Center bottom segment tab
-  const [centerTab, setCenterTab] = useState<CenterTab>('FEED')
+  const [centerTab, setCenterTab] = useState<CenterTab>('REVIEW')
 
   useEffect(() => {
     if (centerTab === 'PACE' && !projection) {
-      setCenterTab('FEED')
+      setCenterTab('REVIEW')
     }
   }, [centerTab, projection])
 
@@ -206,21 +168,68 @@ function App() {
     return isLiveActive ? { kind: 'live' } : null
   }, [mode, sessionId, isLiveActive])
 
-  const replay = useReplay(source)
+  const [back, setBack] = useState<{
+    returnTo: number
+    seek: number
+    event: number
+    previous: string[]
+  } | null>(null)
+  const [side, setSide] = useState<MobTab>('FEED')
+  const [dark, setDark] = useState(() => {
+    try {
+      return localStorage.getItem('racelens_theme') === 'dark'
+    } catch {
+      return false
+    }
+  })
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+    writePersisted('racelens_theme', dark ? 'dark' : 'light')
+  }, [dark])
+  const [explicit, setExplicit] = useState(
+    initialPocket?.atMs ?? (initialParams.get('at')?.trim() ? Number(initialParams.get('at')) : null),
+  )
+  const replay = useReplay(source, explicit)
   const lang = replay.lang
   useEffect(() => {
     document.documentElement.lang = lang
   }, [lang])
   const scrubReplay = replay.scrub
   const pauseReplay = replay.pause
-  const [pocketApplied, setPocketApplied] = useState(false)
+  const presented = useRef(0)
+  const pauseAtFrame = useCallback(() => {
+    const ms = Math.round(presented.current)
+    if (
+      replay.playing &&
+      mode === 'replay' &&
+      ms > replay.atMs &&
+      ms <= replay.atMs + 2000 &&
+      document.querySelector('.map svg')
+    ) {
+      scrubReplay(ms)
+    } else pauseReplay()
+  }, [mode, replay.playing, replay.atMs, scrubReplay, pauseReplay])
+  const ru = lang === 'ru'
+  const [seekId, setSeekId] = useState(0)
   useEffect(() => {
-    if (pocketApplied || initialPocket?.mode !== 'replay' || replay.timeline?.session_id !== initialPocket.sessionId) return
-    scrubReplay(initialPocket.atMs ?? 0)
-    setSelectedIds(initialPocket.focusedDrivers)
-    setPocketApplied(true)
-  }, [initialPocket, pocketApplied, replay.timeline?.session_id, scrubReplay])
-  useVoiceAlerts(replay.feed, voice, replay.lang, mode === 'replay' ? sessionId : 'live')
+    setBack(null)
+    setSide(
+      initialPocket?.sessionId === sessionId && initialPocket.focusedDrivers.length ? 'INSIGHTS' : 'FEED',
+    )
+    setMobTab(
+      initialPocket?.sessionId === sessionId && initialPocket.focusedDrivers.length ? 'INSIGHTS' : 'TIMING',
+    )
+  }, [sessionId, mode, initialPocket])
+  const feed = useMemo(
+    () =>
+      replay.feed.filter(
+        (item) =>
+          item.at_ms <= replay.atMs &&
+          (mode === 'live' || isRace(sessionId ?? '') || !/Свет погас|lights out/i.test(item.text)),
+      ),
+    [mode, replay.feed, replay.atMs, sessionId],
+  )
+  useVoiceAlerts(feed, voice && replay.playing, replay.lang, mode === 'replay' ? sessionId : 'live')
 
   const liveDecision = liveLifecycle(liveStatusData, {
     readonly: readonlyDeployment !== false,
@@ -229,22 +238,29 @@ function App() {
   })
   const liveAvailable = liveDecision.canManage || liveDecision.remoteAvailable || isLiveActive
 
-  const adoptReplay = useCallback((id: string) => {
-    pauseReplay()
-    setMode('replay')
-    setIsLiveActive(false)
-    setReplayPinned(true)
-    setSelectedIds([])
-    setWorkspaceDraft(null)
-    setCenterTab('FEED')
-    setSessionNotice(null)
-    setSessionId(id)
-    setCatalogOpen(false)
-    const url = new URL(window.location.href)
-    url.searchParams.set('session', id)
-    url.searchParams.delete('catalog')
-    window.history.replaceState(null, '', url)
-  }, [pauseReplay])
+  const adoptReplay = useCallback(
+    (id: string) => {
+      pauseReplay()
+      setMode('replay')
+      setIsLiveActive(false)
+      setReplayPinned(true)
+      setSelectedIds([])
+      setWorkspaceDraft(null)
+      setCenterTab('REVIEW')
+      setSessionNotice(null)
+      setSessionError(null)
+      setBackendPhase('ready')
+      setSessionId(id)
+      setCatalogOpen(false)
+      const url = new URL(window.location.href)
+      setExplicit(null)
+      for (const key of ['at', 'mode', 'v', 'drivers']) url.searchParams.delete(key)
+      url.searchParams.set('session', id)
+      url.searchParams.delete('catalog')
+      window.history.replaceState(null, '', url)
+    },
+    [pauseReplay],
+  )
 
   const adoptLive = useCallback(() => {
     pauseReplay()
@@ -253,16 +269,30 @@ function App() {
     setReplayPinned(false)
     setCatalogOpen(false)
     setLiveError(null)
-    setCenterTab('FEED')
+    setCenterTab('REVIEW')
     setSelectedIds([])
     setWorkspaceDraft(null)
   }, [pauseReplay])
 
   const pocketTarget = useMemo<PocketTarget | null>(() => {
-    const activeSession = mode === 'replay' ? sessionId : replay.state?.session_id ?? liveStatusData?.canonical_session_id
+    const activeSession =
+      mode === 'replay' ? sessionId : (replay.state?.session_id ?? liveStatusData?.canonical_session_id)
     if (!activeSession) return null
-    return { version: 1, mode, sessionId: activeSession, atMs: mode === 'replay' ? replay.atMs : null, focusedDrivers: selectedIds }
-  }, [liveStatusData?.canonical_session_id, mode, replay.atMs, replay.state?.session_id, selectedIds, sessionId])
+    return {
+      version: 1,
+      mode,
+      sessionId: activeSession,
+      atMs: mode === 'replay' ? replay.atMs : null,
+      focusedDrivers: selectedIds,
+    }
+  }, [
+    liveStatusData?.canonical_session_id,
+    mode,
+    replay.atMs,
+    replay.state?.session_id,
+    selectedIds,
+    sessionId,
+  ])
 
   const loadSessions = useCallback(() => {
     let cancelled = false
@@ -282,16 +312,17 @@ function App() {
           setBackendPhase('ready')
           return
         }
-        if (initialPocketLive) { setBackendPhase('ready'); return }
+        if (initialPocketLive) {
+          setBackendPhase('ready')
+          return
+        }
         const requestedSession = items.find((item) => item.session_id === requested)
         const initialSession = requestedSession?.session_id ?? null
-        setSessionId((current) => (
-          items.some((item) => item.session_id === current) ? current : initialSession
-        ))
+        setSessionId((current) =>
+          items.some((item) => item.session_id === current) ? current : initialSession,
+        )
         if (requested && !requestedSession) {
-          setSessionNotice(
-            requested,
-          )
+          setSessionNotice(requested)
           const url = new URL(window.location.href)
           url.searchParams.delete('session')
           window.history.replaceState(null, '', url)
@@ -345,7 +376,9 @@ function App() {
       }
       setStartupReady(true)
     })
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+    }
   }, [adoptLive, adoptReplay, initialPocketLive, initialSessionId])
 
   // Public deployments keep discovering lifecycle changes; attached local Live
@@ -370,16 +403,22 @@ function App() {
           else if (decision.enterLive) adoptLive()
         })
         .catch(() => undefined)
-        .finally(() => { inFlight = false })
+        .finally(() => {
+          inFlight = false
+        })
     }
     const id = window.setInterval(poll, 5000)
-    return () => { cancelled = true; window.clearInterval(id) }
+    return () => {
+      cancelled = true
+      window.clearInterval(id)
+    }
   }, [adoptLive, adoptReplay, isLiveActive, mode, readonlyDeployment, replayPinned, startupReady])
 
   // Esc to clear selection
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !document.querySelector('[aria-modal="true"]')) {
+      if (document.querySelector('[aria-modal="true"],.catalog-overlay')) return
+      if (e.key === 'Escape') {
         setSelectedIds([])
       }
     }
@@ -387,37 +426,52 @@ function App() {
     return () => window.removeEventListener('keydown', handler)
   }, [])
 
-  const handleWidgetAction = useCallback((
-    source: 'battle' | 'strategy' | 'feed',
-    ids: string[],
-    atMs?: number,
-  ) => {
-    const action = workspaceAction(mode, source, ids, atMs)
-    if (action.focusIds.length > 0) {
-      setSelectedIds(action.focusIds)
-      setMobTab('INSIGHTS')
-    }
-    if (action.seekMs !== null) {
-      scrubReplay(action.seekMs)
-    }
-  }, [mode, scrubReplay])
+  const handleWidgetAction = useCallback(
+    (source: 'battle' | 'strategy' | 'feed', ids: string[], atMs?: number) => {
+      const action = workspaceAction(mode, source, ids, atMs)
+      if (action.focusIds.length > 0) {
+        setSelectedIds(action.focusIds)
+        setSide('INSIGHTS')
+        setMobTab('INSIGHTS')
+        setCenterTab('REVIEW')
+      }
+      if (action.seekMs !== null) {
+        const e = episode(action.seekMs, replay.timeline?.start_ms ?? 0, back?.returnTo ?? replay.atMs)
+        setSeekId((x) => x + 1)
+        setBack({ ...e, event: action.seekMs, previous: back?.previous ?? selectedIds })
+        scrubReplay(e.seek)
+      }
+    },
+    [mode, scrubReplay, back, replay.timeline, replay.atMs, selectedIds],
+  )
 
-  const handleSelectDriver = useCallback((id: string) => {
-    const next = toggleDriverFocus(selectedIds, id)
-    setMobTab('INSIGHTS')
-    setSelectedIds(next)
-  }, [selectedIds])
+  const handleSelectDriver = useCallback(
+    (id: string) => {
+      const next = toggleDriverFocus(selectedIds, id)
+      setSide('INSIGHTS')
+      setMobTab('INSIGHTS')
+      setCenterTab('REVIEW')
+      setSelectedIds(next)
+    },
+    [selectedIds],
+  )
 
   const handleFocusDrivers = useCallback((ids: string[]) => {
     const focused = focusDriverIds(ids)
     if (focused.length === 0) return
     setSelectedIds(focused)
+    setSide('INSIGHTS')
     setMobTab('INSIGHTS')
+    setCenterTab('REVIEW')
   }, [])
 
-  const handleReplaySeek = useCallback((atMs: number) => {
-    scrubReplay(atMs)
-  }, [scrubReplay])
+  const handleReplaySeek = useCallback(
+    (atMs: number) => {
+      setSeekId((n) => n + 1)
+      scrubReplay(atMs)
+    },
+    [scrubReplay],
+  )
 
   const handleModeSwitch = (next: AppMode) => {
     if (next === mode) return
@@ -432,7 +486,7 @@ function App() {
     setIsLiveActive(false)
     setReplayPinned(next === 'replay')
     setLiveError(null)
-    setCenterTab('FEED')
+    setCenterTab('REVIEW')
     setSelectedIds([])
     if (next === 'replay' && !sessionId) {
       // Switching away from Live without a chosen session must land on the
@@ -442,48 +496,123 @@ function App() {
   }
 
   const handleSessionChange = (id: string) => {
+    if (mode === 'replay' && sessionId === id) {
+      if (!replay.timeline && replay.error) window.location.reload()
+      closeCatalog()
+      return
+    }
     adoptReplay(id)
   }
 
-  const state = replay.state
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (
+        mode !== 'replay' ||
+        !replay.timeline ||
+        catalogOpen ||
+        settingsOpen ||
+        e.defaultPrevented ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.altKey ||
+        document.querySelector('[aria-modal=true]') ||
+        (e.target instanceof Element &&
+          e.target.closest('button,input,select,summary,[role=button],.workspace-widget-header'))
+      )
+        return
+      if (e.code === 'Space') {
+        e.preventDefault()
+        if (replay.playing) pauseAtFrame()
+        else replay.play()
+      }
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        e.preventDefault()
+        handleReplaySeek(replay.atMs + (e.key === 'ArrowRight' ? 10000 : -10000))
+      }
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [catalogOpen, handleReplaySeek, mode, pauseAtFrame, replay, settingsOpen])
+  const state = useMemo(
+    () =>
+      replay.state && mode === 'replay' && isRace(sessionId ?? '')
+        ? reconcileTiming(replay.state, replay.positionsData)
+        : replay.state,
+    [mode, sessionId, replay.state, replay.positionsData],
+  )
   const timeline = replay.timeline
 
-  const effectivePositionsData = mode === 'live' ? null : replay.positionsData
+  const effectivePositionsData =
+    mode === 'live' && state
+      ? {
+          session_id: 'live',
+          start_ms: state.at_ms,
+          tick_ms: 1000,
+          viewbox: state.viewbox ?? ([600, 400] as [number, number]),
+          drivers: Object.fromEntries(
+            Object.entries(state.drivers).map(([k, v]) => [
+              k,
+              [v.x != null && v.y != null ? ([v.x, v.y] as [number, number]) : null],
+            ]),
+          ),
+        }
+      : replay.positionsData
 
+  const race =
+    mode === 'live' ? !/practice|qualifying/i.test(state?.session_name ?? '') : isRace(sessionId ?? '')
   const rows = useMemo(() => {
     if (!state) return []
-    return state.classification.map((driverId) => {
+    return timingOrder(state.drivers, state.classification, !race).map((driverId) => {
       const d = state.drivers[driverId]
       return { id: driverId, ...d, position: d.rank ?? d.position }
     })
-  }, [state])
+  }, [state, race])
 
-  const sessionStatus = state?.session_status ?? 'started'
+  const sessionStatus =
+    !race && state?.session_status === 'formation' ? 'started' : (state?.session_status ?? 'unknown')
   const liveView = livePresentation(liveStatusData, state !== null, replay.error, Date.now(), lang)
-  const restartAnnouncement = replay.feed.find((item) =>
-    item.text.toUpperCase().includes('RACE WILL RESUME AT'),
-  )?.text ?? null
+  const restartAnnouncement =
+    feed.find((item) => item.text.toUpperCase().includes('RACE WILL RESUME AT'))?.text ?? null
 
   if (!startupReady) {
     return (
       <div className="error-screen wake-screen" role="status" aria-live="polite">
         <div>
           <span className="wake-pulse" />
-          <h2>{(lang === 'ru' ? 'Подключение' : 'Connecting')}</h2>
-          <p>{(lang === 'ru' ? 'Проверяем доступность повторов и прямого эфира.' : 'Checking replay and Live availability.')}</p>
+          <h2>{lang === 'ru' ? 'Подключение' : 'Connecting'}</h2>
+          <p>
+            {lang === 'ru'
+              ? 'Проверяем доступность повторов и прямого эфира.'
+              : 'Checking replay and Live availability.'}
+          </p>
         </div>
       </div>
     )
   }
 
-  if (sessionError && mode === 'replay') {
+  const startupError = sessionError || (!timeline && replay.error)
+  if (startupError && mode === 'replay' && !state && !catalogOpen) {
     return (
-      <div className="error-screen">
+      <div className="error-screen feed-error" role="alert">
         <div>
-          <h2>{(lang === 'ru' ? 'Сервер гонок ещё не проснулся' : 'Race server is still asleep')}</h2>
-          <p>{(lang === 'ru' ? 'Демоверсия не успела запуститься. Выбранная гонка сохранена.' : 'The free demo did not wake in time. Your selected race is safe.')}</p>
-          <button type="button" className="b" onClick={loadSessions}>{(lang === 'ru' ? 'ПОВТОРИТЬ' : 'RETRY')}</button>
-          <small>{viewerError(sessionError, lang)}</small>
+          <h2>
+            {sessionError
+              ? ru
+                ? 'Не удалось загрузить список сессий'
+                : 'Could not load sessions'
+              : ru
+                ? 'Не удалось открыть повтор'
+                : 'Could not open replay'}
+          </h2>
+          <small>{viewerError(startupError, lang)}</small>
+          <button
+            type="button"
+            className="primary"
+            onClick={sessionError ? loadSessions : () => window.location.reload()}
+          >
+            {ru ? 'Повторить' : 'Retry'}
+          </button>{' '}
+          <button onClick={() => setCatalogOpen(true)}>{ru ? 'Архив' : 'Archive'}</button>
         </div>
       </div>
     )
@@ -501,14 +630,12 @@ function App() {
   }
 
   // Build liveLabel for deck clock from current state lap
-  const liveLabel = state && currentLap > 0 ? `${lang === 'ru' ? 'КРУГ' : 'LAP'} ${currentLap}` : null
-  const liveSessionName = state?.session_name ?? (
-    liveStatusData?.replay_session_id ? sessionLabel(liveStatusData.replay_session_id, lang) : null
-  )
+  const liveLabel = state ? (ru ? 'Только прямой эфир' : 'Live only') : null
+  const liveSessionName =
+    state?.session_name ??
+    (liveStatusData?.replay_session_id ? sessionLabel(liveStatusData.replay_session_id, lang) : null)
   const customDeskVisible = desktopWorkspace && (desk === 'custom' || customEditing)
-  const projectionOn = customDeskVisible
-    ? customWorkspace.widgets.pace.visible
-    : projection
+  const projectionOn = customDeskVisible ? customWorkspace.widgets.pace.visible : projection
   const handleProjection = (value: boolean) => {
     setProjection(value)
     if (customDeskVisible) {
@@ -518,9 +645,43 @@ function App() {
     }
   }
 
+  const total = state?.total_laps ?? (race && timeline ? lastRecordedLap(timeline) || null : null)
+  const weather = formatWeather(state?.weather, lang)
+  const dataOnly =
+    replay.timingOnly || (mode === 'live' && !!state && !rows.some((d) => d.x != null && d.y != null))
+
+  const review =
+    timeline && race && currentLap > 0 ? (
+      <LapReview
+        key={sessionId}
+        lang={lang}
+        state={state}
+        timeline={timeline}
+        lap={currentLap}
+        ids={selectedIds}
+        onPair={handleFocusDrivers}
+        since={back?.seek}
+        onSeek={handleReplaySeek}
+      />
+    ) : null
+  const overlay =
+    mode === 'replay' && replay.playing && !dataOnly ? (
+      <BroadcastOverlay
+        feed={feed}
+        key={sessionId + '-' + seekId}
+        atMs={replay.atMs}
+        playing={replay.playing}
+        speed={replay.speed}
+        lang={lang}
+        markers={replay.markers}
+      />
+    ) : null
   const workspaceWidgets = {
     timing: (
-      <TimingTower lang={lang}
+      <TimingTower
+        lang={lang}
+        timed={!race}
+        loading={replay.loading}
         rows={rows}
         battles={replay.battles}
         selectedIds={selectedIds}
@@ -529,21 +690,12 @@ function App() {
     ),
     battles: (
       <>
-        {mode === 'replay' && (
-          <BroadcastOverlay
-            atMs={replay.atMs}
-            playing={replay.playing}
-            speed={replay.speed}
-            lang={replay.lang}
-            markers={replay.markers}
-            feed={replay.feed}
-          />
-        )}
-        <BattleIntelligence lang={lang}
+        <BattleIntelligence
+          lang={lang}
           rows={rows}
           battles={replay.battles}
           currentLap={currentLap}
-          totalLaps={state?.total_laps ?? null}
+          totalLaps={total}
           weather={state?.weather}
           weatherObservedAtMs={state?.weather_observed_at_ms}
           atMs={replay.atMs}
@@ -552,31 +704,68 @@ function App() {
         />
       </>
     ),
-    track: (
-      <TrackMap lang={lang}
-        key={mode === 'replay' ? sessionId ?? 'replay' : state?.session_id ?? 'live'}
-        sessionId={mode === 'replay' ? sessionId : (state?.session_id ?? null)}
-        atMs={replay.atMs}
-        playing={replay.playing}
-        playbackSpeed={mode === 'live' ? 1 : replay.speed}
-        drivers={state?.drivers ?? {}}
-        classification={state?.classification ?? []}
-        totalLaps={state?.total_laps}
-        sessionStatus={sessionStatus}
-        controlMode={state?.session_phase === 'finished' ? state.finish_condition?.control_mode : state?.control_mode}
-        sectorFlags={state?.session_phase === 'finished' ? state.finish_condition?.sector_flags : state?.sector_flags}
-        neutralizationStartMs={replay.neutralizationStartMs}
-        selectedIds={selectedIds}
-        positionsData={effectivePositionsData}
-        battles={replay.battles}
-        recentPasses={replay.recentPasses}
-        live={mode === 'live'}
-      />
+    track: dataOnly ? (
+      <p>{ru ? 'Только хронометраж' : 'Timing only'}</p>
+    ) : (
+      <>
+        {customDeskVisible && overlay}
+        <TrackMap
+          presented={presented}
+          lang={lang}
+          onSelectDriver={handleSelectDriver}
+          key={mode === 'replay' ? (sessionId ?? 'replay') : (state?.session_id ?? 'live')}
+          sessionId={mode === 'replay' ? sessionId : (state?.session_id ?? null)}
+          atMs={replay.atMs}
+          playing={mode === 'replay' && replay.playing}
+          playbackSpeed={mode === 'live' ? 1 : replay.speed}
+          drivers={state?.drivers ?? {}}
+          classification={state?.classification ?? []}
+          totalLaps={race ? total : null}
+          sessionStatus={sessionStatus}
+          controlMode={
+            state?.session_phase === 'finished' ? state.finish_condition?.control_mode : state?.control_mode
+          }
+          sectorFlags={
+            state?.session_phase === 'finished' ? state.finish_condition?.sector_flags : state?.sector_flags
+          }
+          neutralizationStartMs={replay.neutralizationStartMs}
+          selectedIds={selectedIds}
+          positionsData={effectivePositionsData}
+          battles={replay.battles}
+          recentPasses={replay.recentPasses}
+          live={mode === 'live'}
+        />
+      </>
     ),
     insights: hasFocus ? (
       <div className="col col-insights col-focus">
-        <div className="label">{(lang === 'ru' ? 'ФОКУС НА ПИЛОТЕ' : 'DRIVER FOCUS')}</div>
-        <FocusPanel lang={lang}
+        <div className="bar compare">
+          {selectedIds.length === 1 ? (
+            <select
+              aria-label={ru ? 'Сравнить' : 'Compare'}
+              value=""
+              onChange={(e) => handleSelectDriver(e.target.value)}
+            >
+              <option value="" disabled>
+                {ru ? 'Сравнить с…' : 'Compare with…'}
+              </option>
+              {rows
+                .filter((r) => !selectedIds.includes(r.id))
+                .map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.id}
+                  </option>
+                ))}
+            </select>
+          ) : (
+            <button onClick={() => setSelectedIds([...selectedIds].reverse())}>A ⇄ B</button>
+          )}
+          <button onClick={() => setSelectedIds([])}>{ru ? 'Сбросить' : 'Clear'}</button>
+        </div>
+        {customDeskVisible && review}
+        <FocusPanel
+          key={seekId}
+          lang={lang}
           selectedIds={selectedIds}
           drivers={state?.drivers ?? {}}
           sessionId={mode === 'replay' ? sessionId : null}
@@ -588,8 +777,9 @@ function App() {
         />
       </div>
     ) : (
-      <InsightPanel lang={lang}
-        key={mode === 'replay' ? sessionId ?? 'replay' : 'live'}
+      <InsightPanel
+        lang={lang}
+        key={sessionId + '-' + seekId + lang}
         insights={mode !== 'replay' || timeline?.session_id === sessionId ? replay.insights : []}
         commentary={mode !== 'replay' || timeline?.session_id === sessionId ? replay.commentary : []}
         selectedIds={selectedIds}
@@ -600,46 +790,97 @@ function App() {
       />
     ),
     feed: (
-      <RaceFeed lang={lang}
-        key={mode === 'replay' ? sessionId : 'live'}
-        items={replay.feed}
+      <RaceFeed
+        lang={lang}
+        key={sessionId}
+        items={feed}
         loading={replay.loading}
-        clockOriginMs={mode === 'replay' && timeline?.session_id === sessionId ? timeline.lights_out_ms : undefined}
-        onActivate={(item) => handleWidgetAction('feed', item.driver_id ? [item.driver_id] : [], item.at_ms)}
-        isActionable={(item) => mode === 'replay' || Boolean(item.driver_id)}
+        clockOriginMs={
+          mode === 'replay' && timeline?.session_id === sessionId ? timeline.lights_out_ms : undefined
+        }
+        onActivate={(item) => handleWidgetAction('feed', eventDrivers(item), item.at_ms)}
+        isActionable={(item) => mode === 'replay' || eventDrivers(item).length > 0}
       />
     ),
     strategy: (mode === 'replay' ? !!sessionId : isLiveActive) ? (
-      <StintTimeline lang={lang}
+      <StintTimeline
+        lang={lang}
         sessionId={mode === 'replay' ? sessionId : null}
         live={mode === 'live'}
         liveData={mode === 'live' ? state?.stints : null}
         currentLap={currentLap}
         order={state?.classification}
-        onSelectDriver={(id) => handleWidgetAction('strategy', [id])}
+        drivers={state?.drivers}
+        selectedIds={selectedIds}
+        onSelectDriver={handleSelectDriver}
       />
     ) : null,
-    pace: mode === 'replay'
-      ? sessionId && <ForecastStrip lang={lang} sessionId={sessionId} atMs={replay.atMs} />
-      : isLiveActive && <ForecastStrip lang={lang} live atMs={replay.atMs} />,
-    highlights: mode === 'replay' && sessionId ? (
-      <HighlightsPanel sessionId={sessionId} lang={replay.lang} untilMs={replay.atMs} onSeek={handleReplaySeek} />
-    ) : null,
-    dotd: mode === 'replay' && sessionId ? (
-      <DriverOfDayPanel
-        sessionId={sessionId}
-        lang={replay.lang}
-        sessionStatus={sessionStatus}
-        lap={currentLap}
-        totalLaps={state?.total_laps ?? null}
-        atMs={replay.atMs}
-      />
-    ) : null,
+    pace:
+      mode === 'replay'
+        ? sessionId && <ForecastStrip key={seekId} lang={lang} sessionId={sessionId} atMs={replay.atMs} />
+        : isLiveActive && <ForecastStrip lang={lang} live atMs={replay.atMs} />,
+    highlights:
+      mode === 'replay' && sessionId ? (
+        <HighlightsPanel
+          sessionId={sessionId}
+          lang={replay.lang}
+          untilMs={replay.atMs}
+          onSeek={handleReplaySeek}
+        />
+      ) : null,
+    dotd:
+      mode === 'replay' && sessionId ? (
+        <DriverOfDayPanel
+          key={seekId}
+          sessionId={sessionId}
+          lang={replay.lang}
+          sessionStatus={sessionStatus}
+          lap={currentLap}
+          totalLaps={total}
+          atMs={replay.atMs}
+        />
+      ) : null,
   }
 
+  const tabs: Record<MobTab, string> = ru
+    ? { TIMING: 'Позиции', FEED: 'События', INSIGHTS: hasFocus ? 'Выбрано' : 'Анализ' }
+    : { TIMING: 'Positions', FEED: 'Events', INSIGHTS: hasFocus ? 'Selected' : 'Analysis' }
+  const centerLabels: Record<CenterTab, string> = ru
+    ? { REVIEW: 'Разрыв', STRATEGY: 'Шины', PACE: 'Прогноз', BATTLES: 'Темп и борьба' }
+    : { REVIEW: 'Gap', STRATEGY: 'Tyres', PACE: 'Outlook', BATTLES: 'Pace & battles' }
+  const centerTabs: CenterTab[] = ['BATTLES', 'STRATEGY']
+  if (race && mode === 'replay') centerTabs.unshift('REVIEW')
+  if (projection) centerTabs.push('PACE')
+  const center = centerTabs.includes(centerTab) ? centerTab : centerTabs[0]
+  const mobileTabs: MobTab[] = ['TIMING', 'FEED', 'INSIGHTS']
+  const liveStale = ['reconnecting', 'stalled', 'failed', 'ended'].includes(liveView.phase)
+  const status = state ? (
+    <StatusStrip
+      lang={lang}
+      status={sessionStatus}
+      sectorFlags={state?.sector_flags}
+      finishCondition={state?.finish_condition}
+      atMs={replay.atMs}
+      neutralizationStartMs={replay.neutralizationStartMs}
+      greenFlag={replay.greenFlag}
+      greenFlagText={replay.greenFlagText}
+      restartAnnouncement={restartAnnouncement}
+      restartAtMs={state?.restart_at_ms}
+    />
+  ) : null
   return (
     <>
-      <SessionCatalog lang={lang}
+      <SessionCatalog
+        lang={lang}
+        onLive={
+          liveAvailable
+            ? () => {
+                setCatalogOpen(false)
+                handleModeSwitch('live')
+              }
+            : undefined
+        }
+        notice={sessionNotice}
         onLang={replay.setLang}
         open={catalogOpen}
         landing={mode === 'replay' && !sessionId}
@@ -649,6 +890,9 @@ function App() {
         onOpenReplay={handleSessionChange}
       />
       <SettingsDrawer
+        key={sessionId}
+        dark={dark}
+        onDark={setDark}
         open={settingsOpen}
         onClose={closeSettings}
         lang={replay.lang}
@@ -663,42 +907,46 @@ function App() {
         onSeek={mode === 'replay' ? handleReplaySeek : undefined}
         sessionStatus={sessionStatus}
         lap={currentLap}
-        totalLaps={state?.total_laps ?? null}
+        totalLaps={total}
         atMs={replay.atMs}
       />
       <TopBar
+        status={status}
+        onReset={() => {
+          setWorkspaceDraft(null)
+          handleDeskChange('classic')
+          handleMobileCenter('track')
+        }}
+        onCenter={() => handleMobileCenter(mobileCenter === 'track' ? 'battles' : 'track')}
+        center={mobileCenter}
+        onFormation={
+          race && timeline && timeline.lights_out_ms > timeline.start_ms
+            ? () => handleReplaySeek(timeline.start_ms)
+            : undefined
+        }
         sessionId={mode === 'replay' ? sessionId : null}
         lap={currentLap}
-        totalLaps={state?.total_laps ?? null}
+        totalLaps={total}
         lang={replay.lang}
-        level={replay.level}
         mode={mode}
-        liveAvailable={liveAvailable}
-        liveNowAvailable={liveDecision.showLiveNow}
         projection={projectionOn}
-        voice={voice}
         desk={desk}
         customEditing={customEditing}
-        onModeChange={handleModeSwitch}
-        onLang={replay.setLang}
-        onLevel={replay.setLevel}
-        onVoice={setVoice}
         onDeskChange={handleDeskChange}
         onEditCustom={handleEditCustom}
         onProjection={handleProjection}
-        onSeek={mode === 'replay' ? handleReplaySeek : undefined}
         onSettingsOpen={() => setSettingsOpen(true)}
-        onCatalogOpen={() => setCatalogOpen(true)}
-        sessionStatus={sessionStatus}
-        atMs={replay.atMs}
-        anchoredHighlights={!customDeskVisible || !customWorkspace.widgets.highlights.visible}
-        anchoredDotd={!customDeskVisible || !customWorkspace.widgets.dotd.visible}
+        onCatalogOpen={() => {
+          if (mode === 'replay') pauseReplay()
+          setCatalogOpen(true)
+        }}
         sessionName={mode === 'live' ? liveSessionName : null}
         companion={<CompanionLink lang={lang} target={pocketTarget} />}
       />
 
       {liveDecision.canManage && mode === 'live' && !isLiveActive && (
-        <LiveLobby lang={lang}
+        <LiveLobby
+          lang={lang}
           signalrAvailable={signalrAvailable}
           onStart={async (y, c, sessionName, source) => {
             setLiveError(null)
@@ -707,12 +955,17 @@ function App() {
             const status = await liveStatus()
             setLiveStatusData(status)
           }}
-          onStop={() => { setIsLiveActive(false); setLiveStatusData(null) }}
+          onStop={() => {
+            setIsLiveActive(false)
+            setLiveStatusData(null)
+          }}
         />
       )}
       {mode === 'live' && isLiveActive && (
-        <div className="live-bar">
-          <LiveStatusPill presentation={liveView} />
+        <div className="live-bar" role="status">
+          <strong>{liveView.badge}</strong> {liveView.detail}{' '}
+          {replay.feedError && viewerError(replay.feedError, lang)}{' '}
+          {liveStale && state && (ru ? ' · Кадр устарел' : ' · Stale frame')}
           {liveError && <span className="live-err">{viewerError(liveError, lang)}</span>}
           {liveDecision.canManage && (
             <button
@@ -733,7 +986,7 @@ function App() {
                 }
               }}
             >
-              {lang === 'ru' ? (liveStopping ? 'ОСТАНОВКА…' : 'СТОП') : (liveStopping ? 'STOPPING…' : 'STOP')}
+              {lang === 'ru' ? (liveStopping ? 'ОСТАНОВКА…' : 'СТОП') : liveStopping ? 'STOPPING…' : 'STOP'}
             </button>
           )}
         </div>
@@ -743,49 +996,57 @@ function App() {
         <div className="error-screen wake-screen" role="status" aria-live="polite">
           <div>
             <span className="wake-pulse" />
-            <h2>{lang === 'ru' ? (backendPhase === 'waking' ? 'Пробуждаем сервер гонок' : 'Подключение') : (backendPhase === 'waking' ? 'Waking race server' : 'Connecting')}</h2>
-            <p>{(lang === 'ru' ? 'После простоя бесплатному хостингу может потребоваться до минуты.' : 'Free hosting may need up to a minute after inactivity.')}</p>
+            <h2>
+              {lang === 'ru'
+                ? backendPhase === 'waking'
+                  ? 'Пробуждаем сервер гонок'
+                  : 'Подключение'
+                : backendPhase === 'waking'
+                  ? 'Waking race server'
+                  : 'Connecting'}
+            </h2>
+            <p>
+              {lang === 'ru'
+                ? 'После простоя бесплатному хостингу может потребоваться до минуты.'
+                : 'Free hosting may need up to a minute after inactivity.'}
+            </p>
           </div>
         </div>
       )}
 
       {((mode === 'replay' && sessionId) || isLiveActive) && (
         <>
-          <StatusStrip lang={lang}
-            status={sessionStatus}
-            sectorFlags={state?.sector_flags}
-            finishCondition={state?.finish_condition}
-            lap={state?.lap ?? null}
-            atMs={replay.atMs}
-            neutralizationStartMs={replay.neutralizationStartMs}
-            greenFlag={replay.greenFlag}
-            greenFlagText={replay.greenFlagText}
-            restartAnnouncement={restartAnnouncement}
-            restartAtMs={state?.restart_at_ms ?? null}
-          />
-          {sessionNotice && (
-            <div className="feed-error" role="status">{lang === 'ru' ? `Повтор «${sessionNotice}» недоступен · выберите другую сессию` : `Replay "${sessionNotice}" is unavailable · choose another session`}</div>
-          )}
-          {(replay.error || replay.feedError) && (
-            <div className="feed-error">{viewerError(replay.error || replay.feedError || '', lang)}</div>
-          )}
-
-          {/* Mobile tab bar — CSS shows only on <768px */}
-          <div className="mob-tabbar">
-            <div className="mob-tabbar-inner">
-              {MOB_TABS.map((tab) => (
-                <button
-                  key={tab}
-                  type="button"
-                  className={`mob-tab${mobTab === tab ? ' mob-tab-on' : ''}`}
-                  onClick={() => setMobTab(tab)}
-                >{tabLabel(tab === 'MAP' ? mobileCenter.toUpperCase() : tab, lang)}</button>
-              ))}
+          {mode === 'replay' && (replay.error || replay.feedError) && (
+            <div className="feed-error" role="alert">
+              {viewerError(replay.error || replay.feedError || '', lang)}{' '}
+              <button onClick={() => (timeline ? handleReplaySeek(replay.atMs) : window.location.reload())}>
+                {ru ? 'Повторить' : 'Retry'}
+              </button>
+              <button onClick={() => setCatalogOpen(true)}>{ru ? 'Архив' : 'Archive'}</button>
             </div>
-          </div>
-
+          )}
+          {back != null && (
+            <div className="return">
+              <button
+                onClick={() => {
+                  handleReplaySeek(back.returnTo)
+                  setSelectedIds(back.previous)
+                  setMobTab('FEED')
+                  setSide('FEED')
+                  setBack(null)
+                }}
+              >
+                {ru ? '← Вернуться' : '← Return'}
+              </button>
+              <button onClick={() => handleReplaySeek(back.event)}>
+                {ru ? 'К событию' : 'To event'} · {((replay.atMs - back.event) / 1000).toFixed(1)}{' '}
+                {ru ? 'с' : 's'}
+              </button>
+            </div>
+          )}
           {customDeskVisible ? (
-            <WorkspaceGrid lang={lang}
+            <WorkspaceGrid
+              lang={lang}
               mode={mode}
               workspace={customWorkspace}
               editing={customEditing}
@@ -796,154 +1057,130 @@ function App() {
               onReset={() => setWorkspaceDraft(defaultWorkspace(mode))}
             />
           ) : (
-          <div className="wrap" data-mob-tab={mobTab}>
-            <TimingTower lang={lang}
-              rows={rows}
-              battles={replay.battles}
-              selectedIds={selectedIds}
-              onSelectDriver={handleSelectDriver}
-            />
-
-            <div className="col col-center">
-              {mode === 'replay' && (
-                <BroadcastOverlay
-                  atMs={replay.atMs}
-                  playing={replay.playing}
-                  speed={replay.speed}
-                  lang={replay.lang}
-                  markers={replay.markers}
-                  feed={replay.feed}
-                />
-              )}
-              <div className="center-heading">
-                <span>{(lang === 'ru' ? 'РАБОЧАЯ ОБЛАСТЬ' : 'WORKSPACE')}</span>
-                <div className="center-switch" role="group" aria-label={(lang === 'ru' ? 'Центральная рабочая область' : 'Center workspace')}>
-                  {(['battles', 'track'] as const).map((center) => (
-                    <button
-                      key={center}
-                      type="button"
-                      className={mobileCenter === center ? 'on' : ''}
-                      aria-pressed={mobileCenter === center}
-                      onClick={() => handleMobileCenter(center)}
-                    >
-                      {tabLabel(center.toUpperCase(), lang)}
+            <div className={'wrap' + (dataOnly ? ' timing-only' : '')} data-mob-tab={mobTab}>
+              {workspaceWidgets.timing}
+              <div className="stage">
+                {overlay}
+                {dataOnly ? (
+                  <div className="timing-message">
+                    {ru
+                      ? 'Только хронометраж · координаты недоступны'
+                      : 'Timing only · positions unavailable'}
+                  </div>
+                ) : mobileCenter === 'track' ? (
+                  workspaceWidgets.track
+                ) : (
+                  workspaceWidgets.battles
+                )}
+              </div>
+              <div className="mob-tabbar">
+                {mobileTabs.map((t) => (
+                  <button
+                    key={t}
+                    aria-pressed={mobTab === t}
+                    onClick={() => {
+                      setMobTab(t)
+                      if (t !== 'TIMING') setSide(t)
+                    }}
+                  >
+                    {t === 'TIMING' ? (
+                      <>
+                        <span className="phone-only">{tabs[t]}</span>
+                        <span className="tablet-only">{ru ? 'Графики' : 'Charts'}</span>
+                      </>
+                    ) : (
+                      tabs[t]
+                    )}
+                  </button>
+                ))}
+              </div>
+              <div className="lower">
+                <div className="bar">
+                  {centerTabs.map((t) => (
+                    <button key={t} aria-pressed={t === center} onClick={() => setCenterTab(t)}>
+                      {centerLabels[t]}
                     </button>
                   ))}
                 </div>
-              </div>
-              {mobileCenter === 'battles' ? (
-                <BattleIntelligence lang={lang}
-                  rows={rows}
-                  battles={replay.battles}
-                  currentLap={currentLap}
-                  totalLaps={state?.total_laps ?? null}
-                  weather={state?.weather}
-                  weatherObservedAtMs={state?.weather_observed_at_ms}
-                  atMs={replay.atMs}
-                  onSelectDriver={handleSelectDriver}
-                  onSelectBattle={(ids) => handleWidgetAction('battle', ids)}
-                />
-              ) : (
-                <TrackMap lang={lang}
-                  key={mode === 'replay' ? sessionId ?? 'replay' : state?.session_id ?? 'live'}
-                  sessionId={mode === 'replay' ? sessionId : (state?.session_id ?? null)}
-                  atMs={replay.atMs}
-                  playing={replay.playing}
-                  playbackSpeed={mode === 'live' ? 1 : replay.speed}
-                  drivers={state?.drivers ?? {}}
-                  classification={state?.classification ?? []}
-                  totalLaps={state?.total_laps}
-                  sessionStatus={sessionStatus}
-                  neutralizationStartMs={replay.neutralizationStartMs}
-                  selectedIds={selectedIds}
-                  positionsData={effectivePositionsData}
-                  battles={replay.battles}
-                  recentPasses={replay.recentPasses}
-                  live={mode === 'live'}
-                />
-              )}
-              {/* Center keeps its workspace and tabs while driver focus moves right. */}
-              <div className="ctr-bottom">
-                <CenterTabs lang={lang}
-                  activeTab={centerTab}
-                  showForecast={projection && (mode === 'replay' ? !!sessionId : isLiveActive)}
-                  showStrategy={mode === 'replay' ? !!sessionId : isLiveActive}
-                  onTab={setCenterTab}
-                />
-                <div className="ctr-pane">
-                  {centerTab === 'FEED' && (
-                    <RaceFeed lang={lang}
-                      key={mode === 'replay' ? sessionId : 'live'}
-                      items={replay.feed}
-                      loading={replay.loading}
-                      clockOriginMs={mode === 'replay' && timeline?.session_id === sessionId ? timeline.lights_out_ms : undefined}
-                      onActivate={(item) => handleWidgetAction('feed', item.driver_id ? [item.driver_id] : [], item.at_ms)}
-                      isActionable={(item) => mode === 'replay' || Boolean(item.driver_id)}
-                    />
-                  )}
-                  {centerTab === 'STRATEGY' && (mode === 'replay' ? !!sessionId : isLiveActive) && (
-                    <StintTimeline lang={lang}
-                      sessionId={mode === 'replay' ? sessionId : null}
-                      live={mode === 'live'}
-                      liveData={mode === 'live' ? state?.stints : null}
-                      currentLap={currentLap}
-                      order={state?.classification}
-                      onSelectDriver={(id) => handleWidgetAction('strategy', [id])}
-                    />
-                  )}
-                  {centerTab === 'PACE' && projection && (
-                    mode === 'replay'
-                      ? sessionId && <ForecastStrip lang={lang} sessionId={sessionId} atMs={replay.atMs} />
-                      : isLiveActive && <ForecastStrip lang={lang} live atMs={replay.atMs} />
+                <div className="pane">
+                  {center === 'REVIEW' ? (
+                    <>
+                      {review}
+                      {dataOnly && workspaceWidgets.battles}
+                      {!review && state && timeline && (
+                        <button onClick={() => handleReplaySeek(timeline.lights_out_ms)}>
+                          {ru ? 'К старту' : 'Jump to start'}
+                        </button>
+                      )}
+                    </>
+                  ) : center === 'BATTLES' ? (
+                    workspaceWidgets.battles
+                  ) : center === 'STRATEGY' ? (
+                    workspaceWidgets.strategy
+                  ) : (
+                    workspaceWidgets.pace
                   )}
                 </div>
               </div>
+              <aside className="side">
+                <div className="bar">
+                  {mobileTabs.slice(1).map((t) => (
+                    <button
+                      key={t}
+                      aria-pressed={side === t}
+                      onClick={() => {
+                        setSide(t)
+                        setMobTab(t)
+                      }}
+                    >
+                      {tabs[t]}
+                    </button>
+                  ))}
+                </div>
+                <div className="pane" key={side}>
+                  {weather && (
+                    <div className="weather">
+                      {weather} ·{' '}
+                      {formatWeatherAge(state?.weather, state?.weather_observed_at_ms, replay.atMs, lang)}
+                    </div>
+                  )}
+                  {side === 'FEED' ? (
+                    <>
+                      {!feed.length && (
+                        <p>
+                          {ru
+                            ? 'Выберите пилота в таблице или на карте.'
+                            : 'Select a driver in timing or on the map.'}
+                        </p>
+                      )}
+                      {workspaceWidgets.feed}
+                    </>
+                  ) : (
+                    workspaceWidgets.insights
+                  )}
+                </div>
+              </aside>
             </div>
-
-            {/* Right column: driver focus when 1-2 selected, else insights feed. */}
-            {hasFocus ? (
-              <div className="col col-insights col-focus">
-                <div className="label">{(lang === 'ru' ? 'ФОКУС НА ПИЛОТЕ' : 'DRIVER FOCUS')}</div>
-                <FocusPanel lang={lang}
-                  selectedIds={selectedIds}
-                  drivers={state?.drivers ?? {}}
-                  sessionId={mode === 'replay' ? sessionId : null}
-                  live={mode === 'live' && isLiveActive}
-                  atMs={replay.atMs}
-                  lap={currentLap}
-                  onStrategyRequest={mode === 'replay' ? replay.pause : undefined}
-                  onRemoveDriver={handleSelectDriver}
-                />
-              </div>
-            ) : (
-              <InsightPanel lang={lang}
-                key={mode === 'replay' ? sessionId ?? 'replay' : 'live'}
-                insights={mode !== 'replay' || timeline?.session_id === sessionId ? replay.insights : []}
-                commentary={mode !== 'replay' || timeline?.session_id === sessionId ? replay.commentary : []}
-                selectedIds={selectedIds}
-                sessionStatus={sessionStatus}
-                sessionId={mode === 'replay' ? sessionId : null}
-                atMs={replay.atMs}
-                onFocusDrivers={handleFocusDrivers}
-              />
-            )}
-          </div>
           )}
-
-          <ReplayDeck lang={lang}
+          <ReplayDeck
+            lang={lang}
+            voice={voice}
+            onVoice={setVoice}
             timeline={timeline}
             atMs={replay.atMs}
             playing={replay.playing}
             speed={replay.speed}
             markers={replay.markers}
+            feed={feed}
+            onMoment={(ids, ms) => handleWidgetAction('feed', ids, ms)}
             canScrub={replay.canScrub}
             liveLabel={mode === 'live' ? liveLabel : null}
             livePhase={liveView.phase}
-            liveBadge={liveView.badge}
-            liveDetail={liveView.detail}
+            liveBadge={liveStale && state ? (ru ? 'Кадр устарел' : 'Stale frame') : 'Live'}
+            liveDetail={ru ? 'Перемотка недоступна' : 'Seeking unavailable'}
             onScrub={handleReplaySeek}
             onPlay={replay.play}
-            onPause={replay.pause}
+            onPause={pauseAtFrame}
             onSpeed={replay.setSpeed}
           />
         </>

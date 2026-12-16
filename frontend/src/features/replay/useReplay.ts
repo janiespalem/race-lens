@@ -1,7 +1,18 @@
+import { entryTime, readProgress, isRace } from '../../lib/review'
+import { lapAtTime } from '../../lib/format'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getCommentary, getFeed, getMarkers, getTimeline } from '../../api/client'
 import { apiUrl } from '../../api/url'
-import type { Battle, CommentaryItem, FeedItem, Insight, RaceMarker, RaceState, RecentPass, Timeline } from '../../api/types'
+import type {
+  Battle,
+  CommentaryItem,
+  FeedItem,
+  Insight,
+  RaceMarker,
+  RaceState,
+  RecentPass,
+  Timeline,
+} from '../../api/types'
 import type { DataSource } from '../../api/dataSource'
 import { buildStreamUrl } from '../../api/dataSource'
 import type { PositionsData } from '../../lib/liveGaps'
@@ -39,6 +50,7 @@ export type ReplayModel = {
   lang: Lang
   level: Level
   /** Positions telemetry data (null if not available for this session). */
+  timingOnly: boolean
   positionsData: PositionsData | null
   /** True when the green flag strip should be shown. */
   greenFlag: boolean
@@ -63,7 +75,7 @@ export type ReplayModel = {
  * Replay: full scrub/speed controls, snapshot loader, timeline.
  * Live:   stream-only, scrub disabled, no timeline, speed controls hidden.
  */
-export const useReplay = (source: DataSource | null): ReplayModel => {
+export const useReplay = (source: DataSource | null, explicit?: number | null): ReplayModel => {
   const [state, setState] = useState<RaceState | null>(null)
   const [insights, setInsights] = useState<Insight[]>([])
   const [battles, setBattles] = useState<Battle[]>([])
@@ -72,22 +84,25 @@ export const useReplay = (source: DataSource | null): ReplayModel => {
   const [commentary, setCommentary] = useState<CommentaryItem[]>([])
   const [timeline, setTimeline] = useState<Timeline | null>(null)
   const [playing, setPlaying] = useState(false)
-  const [speed, setSpeedValue] = useState<Speed>(10)
+  const [speed, setSpeedValue] = useState<Speed>(1)
   const [atMs, setAtMs] = useState(0)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [feedError, setFeedError] = useState<string | null>(null)
   const [lang, setLangState] = useState<Lang>(readLang)
   const [level, setLevelState] = useState<Level>(readLevel)
+  const [timingOnly, setTimingOnly] = useState(false)
   const [positionsData, setPositionsData] = useState<PositionsData | null>(null)
   const [markers, setMarkers] = useState<RaceMarker[]>([])
   const scrubTimeoutRef = useRef<number | null>(null)
   const languageRequestSeq = useRef(0)
   const positionsRequestSeq = useRef(0)
+  const lastWindow = useRef<number | null>(null)
   const positionsLoadingRef = useRef(false)
   const positionsRetryRef = useRef<number | null>(null)
 
   const cancelPositionsRequest = useCallback(() => {
+    lastWindow.current = null
     positionsRequestSeq.current++
     positionsLoadingRef.current = false
     if (positionsRetryRef.current !== null) {
@@ -96,10 +111,22 @@ export const useReplay = (source: DataSource | null): ReplayModel => {
     }
   }, [])
 
-  const set = useMemo<ReplaySetters>(() => ({
-    setState, setInsights, setBattles, setRecentPasses, setFeed, setCommentary,
-    setAtMs, setLoading, setError, setFeedError, setPlaying,
-  }), [])
+  const set = useMemo<ReplaySetters>(
+    () => ({
+      setState,
+      setInsights,
+      setBattles,
+      setRecentPasses,
+      setFeed,
+      setCommentary,
+      setAtMs,
+      setLoading,
+      setError,
+      setFeedError,
+      setPlaying,
+    }),
+    [],
+  )
 
   // Derive stable values from source
   const isReplay = source?.kind === 'replay'
@@ -118,15 +145,22 @@ export const useReplay = (source: DataSource | null): ReplayModel => {
 
   const { loadSnapshot, cancelSnapshot } = useSnapshotLoader(sessionId, set)
   const { closeStream, openStream: startStream } = useReplayStream(active, getStreamUrl, sessionId, set)
-  const openStream = useCallback((s: Speed, ms: number, l: Lang, lv: Level) => {
-    cancelSnapshot()
-    if (scrubTimeoutRef.current !== null) {
-      window.clearTimeout(scrubTimeoutRef.current)
-      scrubTimeoutRef.current = null
-    }
-    startStream(s, ms, l, lv)
-  }, [cancelSnapshot, startStream])
-  const { greenFlag, greenFlagText } = useGreenFlag(atMs, markers, timeline?.lights_out_ms ?? 0)
+  const openStream = useCallback(
+    (s: Speed, ms: number, l: Lang, lv: Level) => {
+      cancelSnapshot()
+      if (scrubTimeoutRef.current !== null) {
+        window.clearTimeout(scrubTimeoutRef.current)
+        scrubTimeoutRef.current = null
+      }
+      startStream(s, ms, l, lv)
+    },
+    [cancelSnapshot, startStream],
+  )
+  const { greenFlag, greenFlagText } = useGreenFlag(
+    atMs,
+    markers,
+    timeline && isRace(timeline.session_id) ? timeline.lights_out_ms : null,
+  )
 
   const loadPositionsWindow = useCallback((sid: string, centerMs: number, supersedeRetry = false) => {
     if (positionsLoadingRef.current) return
@@ -135,8 +169,11 @@ export const useReplay = (source: DataSource | null): ReplayModel => {
       window.clearTimeout(positionsRetryRef.current)
       positionsRetryRef.current = null
     }
+    lastWindow.current = centerMs
     const seq = ++positionsRequestSeq.current
-    const url = apiUrl(`/api/sessions/${encodeURIComponent(sid)}/positions?at_ms=${Math.max(0, Math.round(centerMs))}`)
+    const url = apiUrl(
+      `/api/sessions/${encodeURIComponent(sid)}/positions?at_ms=${Math.max(0, Math.round(centerMs))}`,
+    )
     const attempt = () => {
       positionsLoadingRef.current = true
       fetch(url)
@@ -147,6 +184,8 @@ export const useReplay = (source: DataSource | null): ReplayModel => {
         })
         .then((data) => {
           if (seq !== positionsRequestSeq.current) return
+          setTimingOnly(!data || !Object.keys(data.drivers).length)
+
           setPositionsData(data)
           positionsLoadingRef.current = false
         })
@@ -188,12 +227,15 @@ export const useReplay = (source: DataSource | null): ReplayModel => {
     setFeedError(null)
     setPositionsData(null)
     setMarkers([])
+    setTimingOnly(false)
     if (!source) return
 
     if (source.kind === 'live') {
       // Live: open stream immediately (backend already started by UI)
       openStream(speed, 0, lang, level)
-      return () => { closeStream() }
+      return () => {
+        closeStream()
+      }
     }
 
     // Replay path: load timeline + first snapshot
@@ -202,17 +244,22 @@ export const useReplay = (source: DataSource | null): ReplayModel => {
 
     // Fetch markers for full race (non-critical, best-effort)
     getMarkers(sid)
-      .then((r) => { if (!cancelled) setMarkers(r.markers) })
-      .catch(() => { if (!cancelled) setMarkers([]) })
+      .then((r) => {
+        if (!cancelled) setMarkers(r.markers)
+      })
+      .catch(() => {
+        if (!cancelled) setMarkers([])
+      })
 
     setLoading(true)
     getTimeline(sid)
       .then((nextTimeline) => {
         if (cancelled) return undefined
+        const initial = entryTime(nextTimeline, explicit, readProgress(sid)?.at)
         setTimeline(nextTimeline)
-        setAtMs(nextTimeline.start_ms)
-        loadPositionsWindow(sid, nextTimeline.start_ms)
-        return loadSnapshot(nextTimeline.start_ms, lang, level)
+        setAtMs(initial)
+        loadPositionsWindow(sid, initial)
+        return loadSnapshot(initial, lang, level)
       })
       .catch((err: unknown) => {
         if (cancelled) return
@@ -237,21 +284,29 @@ export const useReplay = (source: DataSource | null): ReplayModel => {
   // immediately after a scrub outside the current window.
   useEffect(() => {
     if (!sessionId || !positionsData || positionsData.session_id !== sessionId) return
-    const frameCount = Math.max(
-      0,
-      ...Object.values(positionsData.drivers).map((frames) => frames.length),
-    )
-    if (frameCount === 0) return
+    const frameCount = Math.max(0, ...Object.values(positionsData.drivers).map((frames) => frames.length))
+    if (lastWindow.current === atMs) return
+    if (frameCount === 0 && lastWindow.current != null && Math.abs(atMs - lastWindow.current) < 30_000) return
     const windowEndMs = positionsData.start_ms + (frameCount - 1) * positionsData.tick_ms
-    if (atMs < positionsData.start_ms || atMs >= windowEndMs - 30_000) {
+    const previous = lastWindow.current
+    const outside = atMs < positionsData.start_ms || atMs > windowEndMs
+    const refresh = atMs >= windowEndMs - 30000 && windowEndMs < (timeline?.end_ms ?? 0) - positionsData.tick_ms
+    if ((outside || refresh) && (previous == null || !playing || Math.abs(atMs - previous) >= 30000)) {
       loadPositionsWindow(sessionId, atMs, !playing)
     }
-  }, [atMs, loadPositionsWindow, playing, positionsData, sessionId])
+  }, [atMs, loadPositionsWindow, playing, positionsData, sessionId, timeline])
+
+  useEffect(() => {
+    if (!sessionId || !timeline || timeline.session_id !== sessionId || state?.at_ms !== atMs) return
+    const saved = JSON.stringify({ id: sessionId, at: atMs, lap: lapAtTime(timeline, atMs) })
+    writePersisted('racelens_progress:' + sessionId, saved)
+    writePersisted('racelens_progress', saved)
+  }, [sessionId, timeline, state, atMs])
 
   // Re-fetch feed + commentary when lang/level change (without resetting position).
   useEffect(() => {
     const seq = ++languageRequestSeq.current
-    if (sessionId) {
+    if (sessionId && timeline) {
       setFeedError(null)
       getFeed(sessionId, atMs, 30, lang)
         .then((r) => {
@@ -284,20 +339,43 @@ export const useReplay = (source: DataSource | null): ReplayModel => {
       closeStream()
       cancelSnapshot()
       setPlaying(false)
+      if (timeline) nextAtMs = Math.min(timeline.end_ms, Math.max(timeline.start_ms, Math.round(nextAtMs)))
+      languageRequestSeq.current++
+      setState(null)
+      setFeedError(null)
+      setError(null)
+      setFeed([])
+      setInsights([])
+      setCommentary([])
+      setBattles([])
+      setLoading(true)
       setAtMs(nextAtMs)
       setRecentPasses([]) // stream-only data — stale once we jump off the live frame sequence
       if (scrubTimeoutRef.current !== null) window.clearTimeout(scrubTimeoutRef.current)
       scrubTimeoutRef.current = window.setTimeout(() => {
         scrubTimeoutRef.current = null
-        if (sessionId && !positionsData) loadPositionsWindow(sessionId, nextAtMs, true)
+        if (sessionId && !positionsData && !timingOnly) loadPositionsWindow(sessionId, nextAtMs, true)
         void loadSnapshot(nextAtMs, lang, level)
       }, SCRUB_DEBOUNCE_MS)
     },
-    [cancelSnapshot, closeStream, isReplay, lang, level, loadPositionsWindow, loadSnapshot, positionsData, sessionId],
+    [
+      timingOnly,
+      timeline,
+      cancelSnapshot,
+      closeStream,
+      isReplay,
+      lang,
+      level,
+      loadPositionsWindow,
+      loadSnapshot,
+      positionsData,
+      sessionId,
+    ],
   )
 
   const play = useCallback(() => {
     if (!source) return
+    languageRequestSeq.current++
     openStream(speed, atMs, lang, level)
   }, [atMs, lang, level, openStream, source, speed])
 
@@ -326,16 +404,36 @@ export const useReplay = (source: DataSource | null): ReplayModel => {
 
   // Derive neutralization start from backend state (works correctly after scrub)
   const neutralizationStartMs =
-    state !== null && NEUTRAL_STATUSES.has(state.session_status)
-      ? state.status_since_ms
-      : null
+    state !== null && NEUTRAL_STATUSES.has(state.session_status) ? state.status_since_ms : null
 
   return {
-    state, insights, battles, recentPasses, feed, commentary, timeline, markers,
-    playing, speed, atMs, loading, error, feedError,
-    lang, level, positionsData,
-    greenFlag, greenFlagText, neutralizationStartMs,
+    state,
+    insights,
+    battles,
+    recentPasses,
+    feed,
+    commentary,
+    timeline,
+    markers,
+    playing,
+    speed,
+    atMs,
+    loading,
+    error,
+    feedError,
+    lang,
+    level,
+    positionsData,
+    timingOnly,
+    greenFlag,
+    greenFlagText,
+    neutralizationStartMs,
     canScrub: isReplay,
-    scrub, play, pause, setSpeed, setLang, setLevel,
+    scrub,
+    play,
+    pause,
+    setSpeed,
+    setLang,
+    setLevel,
   }
 }

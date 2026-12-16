@@ -1,7 +1,8 @@
+import { gap, estimatedPair } from '../../lib/review'
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { getLiveSimulatePit, getSimulatePit, getWhatIf } from '../../api/client'
 import type { DriverState, PitSim, PitSimEvidence, WhatIf, WhatIfDiff } from '../../api/types'
-import { formatRaceTime } from '../../lib/format'
+import { formatRaceTime, formatLapTime as fmtLap } from '../../lib/format'
 import { viewerError } from '../../lib/viewerError'
 import { teamColor } from './teamColors'
 
@@ -23,14 +24,6 @@ type Props = {
 
 type PitSnapshot = { atMs: number; lap: number }
 
-function fmtLap(ms: number | null | undefined): string {
-  if (!ms || ms <= 0) return '—'
-  const m = Math.floor(ms / 60000)
-  const s = Math.floor((ms % 60000) / 1000)
-  const t = Math.floor((ms % 1000) / 100)
-  return `${m}:${String(s).padStart(2, '0')}.${t}`
-}
-
 function fmtSector(ms: number): string {
   return (ms / 1000).toFixed(3)
 }
@@ -47,7 +40,9 @@ function SectorRow({ driver, lang }: { driver: DriverState; lang: Lang }) {
           <span key={index} className={`focus-sector${sector ? '' : ' dim'}`}>
             <span className="focus-sector-name">S{index + 1}</span>
             <span className="focus-sector-time">{sector ? fmtSector(sector.time_ms) : '—'}</span>
-            <span className="focus-sector-lap">{sector ? `${lang === 'ru' ? 'К' : 'L'}${sector.lap ?? '?'}` : ''}</span>
+            <span className="focus-sector-lap">
+              {sector ? `${lang === 'ru' ? ' кр.' : ' L'}${sector.lap ?? '?'}` : ''}
+            </span>
           </span>
         )
       })}
@@ -57,7 +52,7 @@ function SectorRow({ driver, lang }: { driver: DriverState; lang: Lang }) {
 
 function fmtGap(s: number | null, lang: Lang): string {
   if (s === null) return '—'
-  return `+${s.toFixed(1)}${lang === 'ru' ? 'с' : 's'}`
+  return `+${s.toFixed(3)}${lang === 'ru' ? 'с' : 's'}`
 }
 
 function recentLaps(driver: DriverState): number[] {
@@ -81,29 +76,60 @@ function isPitLap(driver: DriverState): boolean {
     }
   }
   if (medMs === null) return false
-  return (driver.last_lap_ms - medMs) >= 10000
+  return driver.last_lap_ms - medMs >= 10000
 }
 
 /** Pit sim verdict card */
-function PitSimCard({ ev, snapshot, lang }: { ev: PitSimEvidence; snapshot: PitSnapshot | null; lang: Lang }) {
-  const verdictColor = ev.verdict === 'UNDERCUT_LIKELY' ? '#00c853' : ev.verdict === 'UNLIKELY' ? '#f2a900' : '#a0a0ac'
-  const verdictText = ev.verdict === 'UNDERCUT_LIKELY' ? (lang === 'ru' ? 'АНДЕРКАТ ВЕРОЯТЕН' : 'UNDERCUT LIKELY')
-    : ev.verdict === 'UNLIKELY' ? (lang === 'ru' ? 'МАЛОВЕРОЯТНО' : 'UNLIKELY')
-      : (lang === 'ru' ? 'НЕТ СОПЕРНИКА' : 'NO RIVAL')
+function PitSimCard({
+  ev,
+  snapshot,
+  lang,
+}: {
+  ev: PitSimEvidence
+  snapshot: PitSnapshot | null
+  lang: Lang
+}) {
+  const verdictColor =
+    ev.verdict === 'UNDERCUT_LIKELY' ? '#00c853' : ev.verdict === 'UNLIKELY' ? '#f2a900' : '#a0a0ac'
+  const verdictText =
+    ev.verdict === 'UNDERCUT_LIKELY'
+      ? lang === 'ru'
+        ? 'АНДЕРКАТ ВЕРОЯТЕН'
+        : 'UNDERCUT LIKELY'
+      : ev.verdict === 'UNLIKELY'
+        ? lang === 'ru'
+          ? 'МАЛОВЕРОЯТНО'
+          : 'UNLIKELY'
+        : lang === 'ru'
+          ? 'НЕТ СОПЕРНИКА'
+          : 'NO RIVAL'
   return (
     <div className="pit-sim-card">
       {snapshot && (
         <div className="pit-sim-snapshot">
-          {lang === 'ru' ? 'ЗАПРОШЕНО · К' : 'REQUESTED AT · L'}{snapshot.lap || '—'} · T+{formatRaceTime(snapshot.atMs)}
+          {lang === 'ru' ? 'ЗАПРОШЕНО · К' : 'REQUESTED AT · L'}
+          {snapshot.lap || '—'} · T+{formatRaceTime(snapshot.atMs)}
         </div>
       )}
-      <div className="pit-sim-verdict" style={{ color: verdictColor }}>{verdictText}</div>
+      <div className="pit-sim-verdict" style={{ color: verdictColor }}>
+        {verdictText}
+      </div>
       <div className="pit-sim-rows">
-        <span>{lang === 'ru' ? 'ВЕРНЁТСЯ НА P' : 'REJOINS P'}{ev.rejoin_pos}</span>
+        <span>
+          {lang === 'ru' ? 'ВЕРНЁТСЯ НА P' : 'REJOINS P'}
+          {ev.rejoin_pos}
+        </span>
         {ev.key_rival && ev.margin_s !== null && (
-          <span>{lang === 'ru' ? 'ПРОТИВ' : 'VS'} {ev.key_rival}: {lang === 'ru' ? 'ЗАПАС' : 'MARGIN'} {ev.margin_s.toFixed(1)}{lang === 'ru' ? 'с' : 's'}</span>
+          <span>
+            {lang === 'ru' ? 'ПРОТИВ' : 'VS'} {ev.key_rival}: {lang === 'ru' ? 'ЗАПАС' : 'MARGIN'}{' '}
+            {ev.margin_s.toFixed(3)}
+            {lang === 'ru' ? 'с' : 's'}
+          </span>
         )}
-        <span>{lang === 'ru' ? 'ПОТЕРЯ НА ПИТЕ' : 'PIT LOSS'} {ev.pit_loss_s.toFixed(1)}{lang === 'ru' ? 'с' : 's'}</span>
+        <span>
+          {lang === 'ru' ? 'ПОТЕРЯ НА ПИТЕ' : 'PIT LOSS'} {ev.pit_loss_s.toFixed(3)}
+          {lang === 'ru' ? 'с' : 's'}
+        </span>
       </div>
     </div>
   )
@@ -121,7 +147,9 @@ function WhatIfCard({ result, lang }: { result: WhatIf; lang: Lang }) {
         <div className="what-if-diff">
           {topMovers.map((d: WhatIfDiff) => (
             <div key={d.driver} className="what-if-diff-row">
-              <span className="what-if-driver" style={{ color: teamColor(d.driver) }}>{d.driver}</span>
+              <span className="what-if-driver" style={{ color: teamColor(d.driver) }}>
+                {d.driver}
+              </span>
               <span className="what-if-pos-from">P{d.baseline_pos}</span>
               <span className="what-if-arrow">→</span>
               <span className="what-if-pos-to">P{d.scenario_pos}</span>
@@ -132,13 +160,35 @@ function WhatIfCard({ result, lang }: { result: WhatIf; lang: Lang }) {
           ))}
         </div>
       )}
-      <div className="what-if-note">{lang === 'ru' ? 'чувствительность стратегии · модель не калибрована' : 'strategy sensitivity · uncalibrated'}</div>
+      <div className="what-if-note">
+        {lang === 'ru'
+          ? 'чувствительность стратегии · модель не калибрована'
+          : 'strategy sensitivity · uncalibrated'}
+      </div>
     </div>
   )
 }
 
 /** Single-driver card (non-H2H mode) */
-function DriverCard({ lang, driverId, driver, sessionId, live, atMs, lap, onStrategyRequest }: { lang: Lang; driverId: string; driver: DriverState; sessionId: string | null; live?: boolean; atMs: number; lap: number; onStrategyRequest?: () => void }) {
+function DriverCard({
+  lang,
+  driverId,
+  driver,
+  sessionId,
+  live,
+  atMs,
+  lap,
+  onStrategyRequest,
+}: {
+  lang: Lang
+  driverId: string
+  driver: DriverState
+  sessionId: string | null
+  live?: boolean
+  atMs: number
+  lap: number
+  onStrategyRequest?: () => void
+}) {
   const color = teamColor(driverId)
   const laps = recentLaps(driver)
   const compound = driver.tyre_compound?.charAt(0).toUpperCase() ?? '?'
@@ -197,42 +247,56 @@ function DriverCard({ lang, driverId, driver, sessionId, live, atMs, lap, onStra
       })
   }, [sessionId, live, atMs, lap, driverId, onStrategyRequest])
 
-  const handleWhatIf = useCallback((scenario: string) => {
-    if (!sessionId || whatIfInFlight.current) return
-    whatIfInFlight.current = true
-    const seq = ++whatIfRequestSeq.current
-    onStrategyRequest?.()
-    setWhatIf(null)
-    setWhatIfError(null)
-    setWhatIfBusy(true)
-    setWhatIfScenario(scenario)
-    getWhatIf(sessionId, atMs, scenario, driverId)
-      .then((res) => {
-        if (seq === whatIfRequestSeq.current) setWhatIf(res)
-      })
-      .catch(() => {
-        if (seq === whatIfRequestSeq.current) setWhatIfError('Finish calculation failed · try again')
-      })
-      .finally(() => {
-        if (seq !== whatIfRequestSeq.current) return
-        whatIfInFlight.current = false
-        setWhatIfBusy(false)
-      })
-  }, [sessionId, atMs, driverId, onStrategyRequest])
+  const handleWhatIf = useCallback(
+    (scenario: string) => {
+      if (!sessionId || whatIfInFlight.current) return
+      whatIfInFlight.current = true
+      const seq = ++whatIfRequestSeq.current
+      onStrategyRequest?.()
+      setWhatIf(null)
+      setWhatIfError(null)
+      setWhatIfBusy(true)
+      setWhatIfScenario(scenario)
+      getWhatIf(sessionId, atMs, scenario, driverId)
+        .then((res) => {
+          if (seq === whatIfRequestSeq.current) setWhatIf(res)
+        })
+        .catch(() => {
+          if (seq === whatIfRequestSeq.current) setWhatIfError('Finish calculation failed · try again')
+        })
+        .finally(() => {
+          if (seq !== whatIfRequestSeq.current) return
+          whatIfInFlight.current = false
+          setWhatIfBusy(false)
+        })
+    },
+    [sessionId, atMs, driverId, onStrategyRequest],
+  )
 
   return (
     <div className="focus-card">
       <div className="focus-head" style={{ borderLeftColor: color }}>
-        <span className="focus-code" style={{ color }}>{driverId}</span>
-        {inPit && <span className="focus-inpit-badge">{lang === 'ru' ? 'В БОКСАХ' : 'IN PIT'}</span>}
+        <span className="focus-code" style={{ color }}>
+          {driverId}
+        </span>
+        {inPit && (
+          <span className="focus-inpit-badge">{lang === 'ru' ? 'Пит по таймингу' : 'Pit signal'}</span>
+        )}
         <span className="focus-pos">P{driver.position ?? '—'}</span>
         <span className="focus-gap">
-          {driver.position === 1 ? (lang === 'ru' ? 'ЛИДЕР' : 'LEADER') : fmtGap(driver.gap_s, lang)}
+          {driver.position === 1
+            ? lang === 'ru'
+              ? 'Лидер'
+              : 'Leader'
+            : (driver.estimated_gap ? '≈' : '') + fmtGap(driver.gap_s, lang)}
         </span>
         <span className={`focus-tyre ty ${compound}`}>
-          {compound}<span className="age">{driver.tyre_age_laps ?? '—'}</span>
+          {compound}
+          <span className="age">{driver.tyre_age_laps ?? '—'}</span>
         </span>
-        <span className="focus-pits" style={{ fontSize: 14 }}>{driver.pit_count ?? 0}×{lang === 'ru' ? 'ПИТ' : 'PIT'}</span>
+        <span className="focus-pits" style={{ fontSize: 14 }}>
+          {driver.pit_count ?? 0}×{lang === 'ru' ? 'ПИТ' : 'PIT'}
+        </span>
       </div>
       <SectorRow driver={driver} lang={lang} />
       <div className="focus-laps">
@@ -245,11 +309,12 @@ function DriverCard({ lang, driverId, driver, sessionId, live, atMs, lap, onStra
             <span key={i} className="focus-lap-cell">
               <span className="focus-lap-time">{fmtLap(ms)}</span>
               {isLast && pitLap && (
-                <span className="focus-pitlap-ann">{lang === 'ru' ? 'КРУГ С ПИТОМ' : 'PIT LAP'}</span>
+                <span className="focus-pitlap-ann">{lang === 'ru' ? 'Медленный круг' : 'Slow lap'}</span>
               )}
               {delta !== null && (
                 <span className={`focus-lap-delta ${delta < 0 ? 'up' : 'down'}`}>
-                  {delta < 0 ? '▲' : '▼'}{Math.abs(delta / 1000).toFixed(2)}
+                  {delta < 0 ? '▲' : '▼'}
+                  {Math.abs(delta / 1000).toFixed(2)}
                 </span>
               )}
             </span>
@@ -258,7 +323,13 @@ function DriverCard({ lang, driverId, driver, sessionId, live, atMs, lap, onStra
       </div>
       {driver.interval_s !== null && driver.position !== 1 && (
         <div className="focus-int">
-          {lang === 'ru' ? 'ИНТ' : 'INT'} <b>+{driver.interval_s.toFixed(2)}{lang === 'ru' ? 'с' : 's'}</b> {lang === 'ru' ? 'до машины впереди' : 'to car ahead'}
+          {lang === 'ru' ? 'Инт.' : 'Int.'}{' '}
+          <b>
+            {driver.estimated_interval ? '≈' : '+'}
+            {driver.interval_s.toFixed(2)}
+            {lang === 'ru' ? 'с' : 's'}
+          </b>{' '}
+          {lang === 'ru' ? 'до машины впереди' : 'to car ahead'}
         </div>
       )}
       {(sessionId || live) && (
@@ -266,11 +337,23 @@ function DriverCard({ lang, driverId, driver, sessionId, live, atMs, lap, onStra
           <button className="b pit-now-btn" type="button" onClick={handlePitNow} disabled={pitBusy}>
             {lang === 'ru' ? 'В БОКСЫ СЕЙЧАС' : 'PIT NOW'}
           </button>
-          {pitBusy && <div className="strategy-action-status" role="status">{lang === 'ru' ? 'РАСЧЁТ ПИТ-ОКНА…' : 'CALCULATING PIT WINDOW…'}</div>}
-          {pitSim && !pitSim.error && pitSim.evidence && <PitSimCard lang={lang} ev={pitSim.evidence} snapshot={pitSnapshot} />}
-          {(pitError || pitSim?.error) && <div className="strategy-action-error" role="alert">{pitError
-            ? (lang === 'ru' ? 'Не удалось рассчитать пит-стоп · повторите попытку' : pitError)
-            : viewerError(pitSim?.error ?? '', lang)}</div>}
+          {pitBusy && (
+            <div className="strategy-action-status" role="status">
+              {lang === 'ru' ? 'РАСЧЁТ ПИТ-ОКНА…' : 'CALCULATING PIT WINDOW…'}
+            </div>
+          )}
+          {pitSim && !pitSim.error && pitSim.evidence && (
+            <PitSimCard lang={lang} ev={pitSim.evidence} snapshot={pitSnapshot} />
+          )}
+          {(pitError || pitSim?.error) && (
+            <div className="strategy-action-error" role="alert">
+              {pitError
+                ? lang === 'ru'
+                  ? 'Не удалось рассчитать пит-стоп · повторите попытку'
+                  : pitError
+                : viewerError(pitSim?.error ?? '', lang)}
+            </div>
+          )}
         </div>
       )}
       {sessionId && (
@@ -283,7 +366,11 @@ function DriverCard({ lang, driverId, driver, sessionId, live, atMs, lap, onStra
               type="button"
               onClick={() => handleWhatIf('pit_now')}
               disabled={whatIfBusy}
-              title={lang === 'ru' ? 'Прогноз финиша при пит-стопе сейчас' : 'Full race projection if driver pits right now'}
+              title={
+                lang === 'ru'
+                  ? 'Прогноз финиша при пит-стопе сейчас'
+                  : 'Full race projection if driver pits right now'
+              }
             >
               {lang === 'ru' ? 'ФИНИШ С ПИТОМ' : 'PIT FINISH'}
             </button>
@@ -292,13 +379,25 @@ function DriverCard({ lang, driverId, driver, sessionId, live, atMs, lap, onStra
               type="button"
               onClick={() => handleWhatIf('stay_out')}
               disabled={whatIfBusy}
-              title={lang === 'ru' ? 'Прогноз финиша на текущих шинах без пит-стопа' : 'Full race projection if driver stays out on current tyres'}
+              title={
+                lang === 'ru'
+                  ? 'Прогноз финиша на текущих шинах без пит-стопа'
+                  : 'Full race projection if driver stays out on current tyres'
+              }
             >
               {lang === 'ru' ? 'ОСТАТЬСЯ НА ТРАССЕ' : 'STAY OUT'}
             </button>
           </div>
-          {whatIfBusy && <div className="strategy-action-status" role="status">{lang === 'ru' ? 'РАСЧЁТ ФИНИША…' : 'CALCULATING FINISH…'}</div>}
-          {whatIfError && <div className="strategy-action-error" role="alert">{lang === 'ru' ? 'Не удалось рассчитать финиш · повторите попытку' : whatIfError}</div>}
+          {whatIfBusy && (
+            <div className="strategy-action-status" role="status">
+              {lang === 'ru' ? 'РАСЧЁТ ФИНИША…' : 'CALCULATING FINISH…'}
+            </div>
+          )}
+          {whatIfError && (
+            <div className="strategy-action-error" role="alert">
+              {lang === 'ru' ? 'Не удалось рассчитать финиш · повторите попытку' : whatIfError}
+            </div>
+          )}
           {whatIf && !whatIfBusy && <WhatIfCard lang={lang} result={whatIf} />}
         </div>
       )}
@@ -314,13 +413,25 @@ function H2HDriver({ lang, driverId, driver }: { lang: Lang; driverId: string; d
 
   return (
     <div className="h2h-half">
-      <div className="h2h-code" style={{ color }}>{driverId}</div>
+      <div className="h2h-code" style={{ color }}>
+        {driverId}
+      </div>
       <div className="h2h-meta">
         <span className="h2h-pos">P{driver.position ?? '—'}</span>
-        <span className="h2h-gap">{driver.position === 1 ? (lang === 'ru' ? 'ЛИДЕР' : 'LEADER') : fmtGap(driver.gap_s, lang)}</span>
+        <span className="h2h-gap">
+          {driver.position === 1
+            ? lang === 'ru'
+              ? 'Лидер'
+              : 'Leader'
+            : (driver.estimated_gap ? '≈' : '') + fmtGap(driver.gap_s, lang)}
+        </span>
       </div>
       <div className="h2h-laps">
-        {laps.length === 0 && <span className="h2h-lap-cell"><span className="h2h-lap-time">—</span></span>}
+        {laps.length === 0 && (
+          <span className="h2h-lap-cell">
+            <span className="h2h-lap-time">—</span>
+          </span>
+        )}
         {laps.map((ms, i) => {
           const prev = laps[i - 1]
           const delta = prev !== undefined ? ms - prev : null
@@ -329,7 +440,8 @@ function H2HDriver({ lang, driverId, driver }: { lang: Lang; driverId: string; d
               <span className="h2h-lap-time">{fmtLap(ms)}</span>
               {delta !== null && (
                 <span className={`h2h-lap-delta ${delta < 0 ? 'up' : 'down'}`}>
-                  {delta < 0 ? '▲' : '▼'}{Math.abs(delta / 1000).toFixed(2)}
+                  {delta < 0 ? '▲' : '▼'}
+                  {Math.abs(delta / 1000).toFixed(2)}
                 </span>
               )}
             </span>
@@ -337,65 +449,93 @@ function H2HDriver({ lang, driverId, driver }: { lang: Lang; driverId: string; d
         })}
       </div>
       <div className="h2h-tyre-row">
-        <span className={`ty ${compound}`}>{compound}<span className="age">{driver.tyre_age_laps ?? '—'}</span></span>
-        <span className="h2h-pits">{driver.pit_count ?? 0}×{lang === 'ru' ? 'ПИТ' : 'PIT'}</span>
+        <span className={`ty ${compound}`}>
+          {compound}
+          <span className="age">{driver.tyre_age_laps ?? '—'}</span>
+        </span>
+        <span className="h2h-pits">
+          {driver.pit_count ?? 0}×{lang === 'ru' ? 'ПИТ' : 'PIT'}
+        </span>
       </div>
     </div>
   )
 }
 
 function H2HDeltas({
-  lang, idA, idB, driverA, driverB,
+  lang,
+  idA,
+  idB,
+  driverA,
+  driverB,
 }: {
-  lang: Lang; idA: string; idB: string; driverA: DriverState; driverB: DriverState
+  lang: Lang
+  idA: string
+  idB: string
+  driverA: DriverState
+  driverB: DriverState
 }) {
-  const gapDiff = driverA.gap_s !== null && driverB.gap_s !== null
-    ? Math.abs(driverA.gap_s - driverB.gap_s)
-    : null
-  const lastDiff = driverA.last_lap_ms !== null && driverB.last_lap_ms !== null
-    ? driverA.last_lap_ms - driverB.last_lap_ms
-    : null
-  const tyreDiff = driverA.tyre_age_laps !== null && driverB.tyre_age_laps !== null
-    ? driverA.tyre_age_laps - driverB.tyre_age_laps
-    : null
+  const gapDiff = gap(driverA, driverB)
+  const lastDiff =
+    driverA.last_lap_ms !== null && driverB.last_lap_ms !== null
+      ? driverA.last_lap_ms - driverB.last_lap_ms
+      : null
+  const tyreDiff =
+    driverA.tyre_age_laps !== null && driverB.tyre_age_laps !== null
+      ? driverA.tyre_age_laps - driverB.tyre_age_laps
+      : null
 
   return (
     <div className="h2h-deltas">
       <div className="h2h-delta-cell">
-        <span className="h2h-delta-label">{lang === 'ru' ? 'Δ ОТРЫВ' : 'Δ GAP'}</span>
-        <span className="h2h-delta-val">{gapDiff !== null ? `${gapDiff.toFixed(1)}${lang === 'ru' ? 'с' : 's'}` : '—'}</span>
-      </div>
-      <div className="h2h-delta-cell">
-        <span className="h2h-delta-label">{lang === 'ru' ? 'Δ ПОСЛ. КРУГ' : 'Δ LAST'}</span>
+        <span className="h2h-delta-label">{lang === 'ru' ? 'Разрыв' : 'Gap'}</span>
         <span className="h2h-delta-val">
-          {lastDiff !== null
-            ? `${(Math.abs(lastDiff) / 1000).toFixed(2)}${lang === 'ru' ? 'с' : 's'}`
+          {gapDiff !== null
+            ? `${estimatedPair(driverA, driverB) ? '≈' : ''}${Math.abs(gapDiff).toFixed(estimatedPair(driverA, driverB) ? 2 : 3)}${lang === 'ru' ? 'с' : 's'}`
             : '—'}
         </span>
-        {lastDiff !== null && (() => {
-          const fasterId = lastDiff < 0 ? idA : idB
-          return (
-            <span
-              className="h2h-delta-who h2h-delta-faster"
-              style={{ color: teamColor(fasterId) }}
-            >{fasterId} {lang === 'ru' ? 'быстрее' : 'faster'}</span>
-          )
-        })()}
       </div>
       <div className="h2h-delta-cell">
-        <span className="h2h-delta-label">{lang === 'ru' ? 'Δ ШИНЫ' : 'Δ TYRE'}</span>
+        <span className="h2h-delta-label">{lang === 'ru' ? 'Δ посл. круг' : 'Δ last lap'}</span>
         <span className="h2h-delta-val">
-          {tyreDiff !== null ? `${Math.abs(tyreDiff)}${lang === 'ru' ? 'К' : 'L'}` : '—'}
+          {lastDiff !== null ? `${(Math.abs(lastDiff) / 1000).toFixed(2)}${lang === 'ru' ? 'с' : 's'}` : '—'}
+        </span>
+        {lastDiff !== null &&
+          lastDiff !== 0 &&
+          (() => {
+            const fasterId = lastDiff < 0 ? idA : idB
+            return (
+              <span className="h2h-delta-who h2h-delta-faster" style={{ color: teamColor(fasterId) }}>
+                {fasterId} {lang === 'ru' ? 'быстрее' : 'faster'}
+              </span>
+            )
+          })()}
+      </div>
+      <div className="h2h-delta-cell">
+        <span className="h2h-delta-label">{lang === 'ru' ? 'Δ шины' : 'Δ tyre'}</span>
+        <span className="h2h-delta-val">
+          {tyreDiff !== null ? `${Math.abs(tyreDiff)}${lang === 'ru' ? ' кр.' : ' L'}` : '—'}
         </span>
         {tyreDiff !== null && tyreDiff !== 0 && (
-          <span className="h2h-delta-who">{tyreDiff > 0 ? idA : idB} {lang === 'ru' ? 'старше' : 'older'}</span>
+          <span className="h2h-delta-who">
+            {tyreDiff > 0 ? idA : idB} {lang === 'ru' ? 'старше' : 'older'}
+          </span>
         )}
       </div>
     </div>
   )
 }
 
-export const FocusPanel = React.memo(function FocusPanel({ lang = 'en', selectedIds, drivers, sessionId, live, atMs, lap, onStrategyRequest, onRemoveDriver }: Props) {
+export const FocusPanel = React.memo(function FocusPanel({
+  lang = 'en',
+  selectedIds,
+  drivers,
+  sessionId,
+  live,
+  atMs,
+  lap,
+  onStrategyRequest,
+  onRemoveDriver,
+}: Props) {
   if (selectedIds.length === 0) return null
 
   const [idA, idB] = selectedIds
@@ -408,8 +548,14 @@ export const FocusPanel = React.memo(function FocusPanel({ lang = 'en', selected
   const selection = (
     <div className="focus-selection" aria-label={lang === 'ru' ? 'Выбранные гонщики' : 'Selected drivers'}>
       {selectedIds.map((id) => (
-        <button type="button" key={id} onClick={() => onRemoveDriver(id)} aria-label={lang === 'ru' ? `Убрать ${id} из выбранных гонщиков` : `Remove ${id} from driver focus`}>
-          {id}<span aria-hidden="true"> ×</span>
+        <button
+          type="button"
+          key={id}
+          onClick={() => onRemoveDriver(id)}
+          aria-label={lang === 'ru' ? `Убрать ${id} из выбранных гонщиков` : `Remove ${id} from driver focus`}
+        >
+          {selectedIds.indexOf(id) ? 'B' : 'A'} · {id}
+          <span aria-hidden="true"> ×</span>
         </button>
       ))}
     </div>
@@ -419,7 +565,7 @@ export const FocusPanel = React.memo(function FocusPanel({ lang = 'en', selected
     return (
       <div className="focus-panel focus-panel-h2h">
         {selection}
-        <div className="focus-h2h-label">{lang === 'ru' ? 'СРАВНЕНИЕ ГОНЩИКОВ' : 'HEAD TO HEAD'}</div>
+        <div className="focus-h2h-label">{lang === 'ru' ? 'Сравнение пилотов' : 'Head to head'}</div>
         <div className="h2h-body">
           <H2HDriver lang={lang} driverId={idA} driver={driverA} />
           <div className="h2h-divider" />
@@ -434,7 +580,17 @@ export const FocusPanel = React.memo(function FocusPanel({ lang = 'en', selected
     <div className="focus-panel">
       {selection}
       <div className="focus-cards">
-        <DriverCard lang={lang} key={idA} driverId={idA} driver={driverA} sessionId={sessionId} live={live} atMs={atMs} lap={lap} onStrategyRequest={onStrategyRequest} />
+        <DriverCard
+          lang={lang}
+          key={idA}
+          driverId={idA}
+          driver={driverA}
+          sessionId={sessionId}
+          live={live}
+          atMs={atMs}
+          lap={lap}
+          onStrategyRequest={onStrategyRequest}
+        />
       </div>
     </div>
   )

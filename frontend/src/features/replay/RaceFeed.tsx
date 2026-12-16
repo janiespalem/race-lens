@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import type { FeedItem } from '../../api/types'
 import { formatRaceTime } from '../../lib/format'
+import { categories, eventRows, type Category } from '../../lib/raceEvents'
 import { isDirectActivation } from './workspace'
 
 type Lang = 'en' | 'ru'
@@ -10,27 +11,15 @@ function fmtFeedTime(ms: number, lang: Lang, clockOriginMs?: number): string {
   return ms < clockOriginMs ? (lang === 'ru' ? 'ПРОГРЕВ' : 'FORMATION') : formatRaceTime(ms - clockOriginMs)
 }
 
-type Tag = 'PIT' | 'FLAG' | 'FASTEST' | 'FINISH' | 'PASS' | 'INFO' | 'STEWARDS'
-
-const TAG_LABELS_RU: Record<Tag, string> = { FLAG: 'ФЛАГ', PIT: 'ПИТ', FASTEST: 'БЫСТР.', FINISH: 'ФИН', PASS: 'ОБГОН', INFO: 'ИНФО', STEWARDS: 'FIA' }
-
-const TAG_LABELS: Record<Tag, string> = {
-  FLAG: 'FLAG',
-  PIT: 'PIT',
-  FASTEST: 'FAST',
-  FINISH: 'FIN',
-  PASS: 'PASS',
-  INFO: 'INFO',
-  STEWARDS: 'FIA',
-}
-
 // One shared <audio> element: only ever one team-radio clip plays at a time.
 const radioAudio = typeof Audio !== 'undefined' ? new Audio() : null
 
 const FeedRow = React.memo(function FeedRow({
   item,
   lang,
-  flash,
+  kind,
+  repeated,
+  priority,
   playingUrl,
   onToggleRadio,
   onActivate,
@@ -38,25 +27,17 @@ const FeedRow = React.memo(function FeedRow({
 }: {
   item: FeedItem
   lang: Lang
-  flash: boolean
+  kind: Category
+  repeated: boolean
+  priority: number
   playingUrl: string | null
   onToggleRadio: (url: string) => void
   onActivate?: (item: FeedItem) => void
   clockOriginMs?: number
 }) {
-  const isStatus = item.kind === 'status' || item.kind === 'red_flag' || item.kind === 'safety_car'
-  const isFastest = item.kind === 'fastest_lap' || item.kind === 'LapCompleted'
-  const tag = (item.tag ?? 'INFO') as Tag
   const isPlaying = !!item.audio_url && item.audio_url === playingUrl
   return (
-    <div
-      className={[
-        'ev',
-        isStatus ? 'crit' : '',
-        isFastest ? 'fast' : '',
-        flash ? 'ev-flash' : '',
-      ].filter(Boolean).join(' ')}
-    >
+    <div className={`ev kind-${kind}${repeated ? ' repeated' : ''}`} data-level={priority}>
       {onActivate && (
         <button
           type="button"
@@ -68,28 +49,49 @@ const FeedRow = React.memo(function FeedRow({
         />
       )}
       {item.lap !== null ? (
-        <span className="ev-lap">{lang === 'ru' ? 'К' : 'L'}{item.lap}</span>
+        <span className="ev-lap">
+          {lang === 'ru' ? 'К' : 'L'}
+          {item.lap}
+        </span>
       ) : (
         <span className="ev-lap" />
       )}
       <span className="t">{fmtFeedTime(item.at_ms, lang, clockOriginMs)}</span>
       <span className="x">
-        <span className={`ev-tag ev-tag-${tag.toLowerCase()}`}>{(lang === 'ru' ? TAG_LABELS_RU : TAG_LABELS)[tag]}</span>
+        <span className={`ev-tag ev-tag-${kind}`}>{categories[kind][lang === 'ru' ? 0 : 1]}</span>
         {item.audio_url && (
           <button
             type="button"
             className={`ev-radio-btn${isPlaying ? ' playing' : ''}`}
             onClick={() => onToggleRadio(item.audio_url!)}
-            aria-label={lang === 'ru' ? (isPlaying ? 'Остановить радио команды' : 'Включить радио команды') : (isPlaying ? 'Stop team radio' : 'Play team radio')}
-            title={lang === 'ru' ? (isPlaying ? 'Остановить радио команды' : 'Включить радио команды') : (isPlaying ? 'Stop team radio' : 'Play team radio')}
+            aria-label={
+              lang === 'ru'
+                ? isPlaying
+                  ? 'Остановить радио команды'
+                  : 'Включить радио команды'
+                : isPlaying
+                  ? 'Stop team radio'
+                  : 'Play team radio'
+            }
+            title={
+              lang === 'ru'
+                ? isPlaying
+                  ? 'Остановить радио команды'
+                  : 'Включить радио команды'
+                : isPlaying
+                  ? 'Stop team radio'
+                  : 'Play team radio'
+            }
           >
-            {isPlaying ? '■' : '▶'}
+            {isPlaying ? '■' : '▶︎'}
           </button>
         )}
         {item.text}
         {item.transcript && (
           <span className="ev-transcript">
-            <small>{lang === 'ru' ? 'АВТОРАСШИФРОВКА · ВОЗМОЖНЫ ОШИБКИ' : 'AUTO TRANSCRIPT · MAY BE INACCURATE'}</small>
+            <small>
+              {lang === 'ru' ? 'АВТОРАСШИФРОВКА · ВОЗМОЖНЫ ОШИБКИ' : 'AUTO TRANSCRIPT · MAY BE INACCURATE'}
+            </small>
             “{item.transcript.replace(/([.!?])\s+/g, '$1\n')}”
           </span>
         )}
@@ -117,8 +119,15 @@ export function RaceFeed({
   onActivate?: (item: FeedItem) => void
   isActionable?: (item: FeedItem) => boolean
 }) {
-  const prevKeysRef = useRef<Set<string>>(new Set())
-  const [flashKeys, setFlashKeys] = useState<Set<string>>(new Set())
+  const [filter, setFilter] = useState('all')
+  const ru = lang === 'ru'
+  const rows = eventRows(items).filter(({ kind, priority, repeated }) => {
+    if (filter === 'major') return priority >= 3 && !repeated
+    if (filter === 'control')
+      return ['red', 'vsc', 'sc', 'flag', 'penalty', 'crash', 'incident', 'fia'].includes(kind)
+    return filter === 'all' || filter === kind
+  })
+  const [failed, setFailed] = useState(false)
   const [playingUrl, setPlayingUrl] = useState<string | null>(null)
 
   // Stop-and-clear when the clip finishes on its own.
@@ -141,45 +150,56 @@ export function RaceFeed({
       setPlayingUrl(null)
       return
     }
+    setFailed(false)
     radioAudio.src = url
     setPlayingUrl(null)
-    void radioAudio.play()
+    void radioAudio
+      .play()
       .then(() => {
         if (radioAudio.src === url) setPlayingUrl(url)
       })
       .catch(() => {
-        if (radioAudio.src === url) setPlayingUrl(null)
+        if (radioAudio.src === url) {
+          setPlayingUrl(null)
+          setFailed(true)
+        }
       })
   }
 
-  useEffect(() => {
-    const newKeys = new Set<string>()
-    for (const item of items) {
-      const k = itemKey(item)
-      if (!prevKeysRef.current.has(k)) {
-        newKeys.add(k)
-      }
-    }
-    prevKeysRef.current = new Set(items.map(itemKey))
-    if (newKeys.size > 0) {
-      setFlashKeys(newKeys)
-      const t = window.setTimeout(() => setFlashKeys(new Set()), 2000)
-      return () => clearTimeout(t)
-    }
-  }, [items])
-
   return (
     <div className="ev-scroll">
-      <div className="label">{lang === 'ru' ? 'ЛЕНТА ГОНКИ' : 'RACE FEED'}</div>
+      {(items.length > 0 || filter !== 'all') && (
+        <div className="feed-filter">
+          <select
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            aria-label={ru ? 'Фильтр событий' : 'Filter events'}
+          >
+            <option value="all">{ru ? 'Все события' : 'All events'}</option>
+            <option value="major">{ru ? 'Главные' : 'Key events'}</option>
+            <option value="control">{ru ? 'Дирекция и флаги' : 'Race control'}</option>
+            <option value="pass">{ru ? 'Обгоны' : 'Overtakes'}</option>
+            <option value="pit">{ru ? 'Пит-стопы' : 'Pit stops'}</option>
+            <option value="fast">{ru ? 'Быстрые круги' : 'Fastest laps'}</option>
+            <option value="radio">{ru ? 'Радио' : 'Radio'}</option>
+          </select>
+          <small>
+            {rows.length} / {items.length}
+          </small>
+        </div>
+      )}
+      {failed && <p role="status">{lang === 'ru' ? 'Радио недоступно' : 'Radio unavailable'}</p>}
       <div className="ev-list">
-        {items.map((item) => {
+        {rows.map(({ item, kind, repeated, priority }) => {
           const k = itemKey(item)
           return (
             <FeedRow
               key={k}
               item={item}
               lang={lang}
-              flash={flashKeys.has(k)}
+              kind={kind}
+              priority={priority}
+              repeated={repeated}
               playingUrl={playingUrl}
               onToggleRadio={handleToggleRadio}
               onActivate={onActivate && (isActionable?.(item) ?? true) ? onActivate : undefined}
@@ -187,11 +207,24 @@ export function RaceFeed({
             />
           )
         })}
-        {items.length === 0 && (
+        {rows.length === 0 && filter !== 'all' && (
+          <button className="feed-clear" onClick={() => setFilter('all')}>
+            {ru ? 'Нет совпадений · Сбросить' : 'No matches · Reset'}
+          </button>
+        )}
+        {items.length === 0 && filter === 'all' && (
           <div className="ev">
             <span className="ev-lap" />
             <span className="t">—</span>
-            <span className="x">{lang === 'ru' ? (loading ? 'Загрузка событий…' : 'Событий пока нет') : (loading ? 'Loading events…' : 'No events yet')}</span>
+            <span className="x">
+              {lang === 'ru'
+                ? loading
+                  ? 'Загрузка событий…'
+                  : 'Событий пока нет'
+                : loading
+                  ? 'Loading events…'
+                  : 'No events yet'}
+            </span>
           </div>
         )}
       </div>

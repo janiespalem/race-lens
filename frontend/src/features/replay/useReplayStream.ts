@@ -64,7 +64,7 @@ export function useReplayStream(
         const source = new EventSource(url)
         const isCurrent = () => streamSeqRef.current === seq && sourceRef.current === source
         sourceRef.current = source
-        source.onopen = () => { if (isCurrent()) set.setError(null) }
+        source.onopen = () => { if (sessionId && isCurrent()) set.setError(null) }
 
         // Network side-data (feed / battles / commentary). Throttled — these are
         // API round-trips, not the on-screen frame. The table/map are NOT here.

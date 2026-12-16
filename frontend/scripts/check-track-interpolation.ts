@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 
-import { hasFinishedRace, lastKnownFrame, progressPathPosition, resolveTrackPosition, sectorBoundaryMarkers } from '../src/lib/trackInterpolation.ts'
+import { interpolateRealPos, hasFinishedRace, lastKnownFrame, progressPathPosition, resolveTrackPosition, sectorBoundaryMarkers } from '../src/lib/trackInterpolation.ts'
 import { isRetryableLiveTrackError, isRetryablePositionsError } from '../src/lib/liveTrack.ts'
 
 assert.equal(isRetryableLiveTrackError(new Error('404 Track data is not ready')), true)
@@ -62,5 +62,17 @@ assert.deepEqual(resolveTrackPosition(
   null,
   [3, 3],
 ), [3, 3], 'XY telemetry keeps the car visible when derived progress ends early')
+
+
+const raw = {
+  session_id: 'test', start_ms: 0, tick_ms: 1000, viewbox: [600, 400] as [number, number],
+  drivers: { A: [[0, 0], [0, 0], [4, 2], null, [8, 2]] as ([number, number] | null)[] },
+}
+assert.deepEqual(interpolateRealPos(raw, 'A', 500), [0, 0])
+assert.deepEqual(interpolateRealPos(raw, 'A', 1000), [0, 0])
+assert.deepEqual(interpolateRealPos(raw, 'A', 2000), [4, 2])
+assert.deepEqual(interpolateRealPos(raw, 'A', 3000), null)
+assert.deepEqual(interpolateRealPos(raw, 'A', 4000), [8, 2])
+assert.ok(Math.abs(progressPathPosition(uneven, line, 1)![0] - 1) < 1e-8, 'smoothing preserves a measured point')
 
 console.log('track interpolation check passed')

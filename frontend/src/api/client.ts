@@ -71,6 +71,8 @@ export type TrackData = {
   /** End of timing sectors 1/2 on progress_points; sector 3 ends at start/finish. */
   sector_boundaries?: { sector: number; progress: number }[]
   corners?: TrackCorner[]
+  sector_points?: [number, number][]
+  pit_lane?: [number, number][]
 }
 
 export const getTrack = (sessionId: string) =>

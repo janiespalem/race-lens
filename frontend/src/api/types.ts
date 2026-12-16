@@ -68,6 +68,8 @@ export type DriverState = {
   best_lap_ms: number | null
   gap_s: number | null
   interval_s: number | null
+  estimated_interval?: boolean
+  estimated_gap?: boolean
   tyre_compound: string | null
   tyre_age_laps: number | null
   pit_count: number

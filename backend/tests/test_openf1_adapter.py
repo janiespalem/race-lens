@@ -765,3 +765,16 @@ def test_malformed_sector_durations_skip_their_rows(value):
     sectors = [e for e in events if e.type == "SectorTimeUpdated"]
     # Bad S1 blocks S2 (timestamp unknown); S3 still ends at the line.
     assert [(e.payload["sector"], e.payload["time_ms"]) for e in sectors] == [(3, 19_000)]
+
+
+def test_lane_duration_ends_at_pit_date_and_prestart_rows_are_ignored():
+    pits = [
+        {"driver_number": 16, "date": "2024-05-26T12:05:00", "lane_duration": None},
+        {"driver_number": 1, "date": "2024-05-26T13:39:08.309", "lap_number": 3,
+         "lane_duration": 1846.2, "pit_duration": 1846.2},
+    ]
+    events = _mod._rows_to_events(_DRIVERS, _SESSIONS, _LAPS, [], pits, [], [], [])
+    assert [(e.type, e.driver_id, e.session_time_ms) for e in events if e.type.startswith("Pit")] == [
+        ("PitIn", "VER", 502109),
+        ("PitOut", "VER", 2348309),
+    ]

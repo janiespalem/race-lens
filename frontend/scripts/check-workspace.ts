@@ -87,7 +87,7 @@ writeWorkspace('live', live, storage)
 assert.equal(readWorkspaces(storage).replay.widgets.track.visible, false)
 assert.equal(readWorkspaces(storage).live.widgets.feed.visible, false)
 resetWorkspace('replay', storage)
-assert.equal(readWorkspaces(storage).replay.widgets.track.visible, false, 'Custom reset mirrors Classic Battles-first layout')
+assert.equal(readWorkspaces(storage).replay.widgets.track.visible, true, 'Custom reset mirrors Classic Track-first layout')
 assert.equal(readWorkspaces(storage).live.widgets.feed.visible, false, 'Replay reset leaves Live untouched')
 
 writeMobileCenter('track', storage)
@@ -97,7 +97,7 @@ assert.equal(readMobileCenter(storage), 'track', 'desktop layout writes do not r
 const keyboardWorkspace = defaultWorkspace('replay')
 const keyboardLayout = [
   { ...keyboardWorkspace.widgets.timing },
-  { ...keyboardWorkspace.widgets.track },
+  { ...keyboardWorkspace.widgets.track, x:8 },
 ]
 const movedLayout = moveWorkspaceItem(keyboardLayout, 'timing', 1, 0)
 assert.equal(movedLayout.find((item) => item.i === 'timing')?.x, 1, 'selected keyboard item moves')

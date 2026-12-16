@@ -103,9 +103,12 @@ STORAGE_CONFIG = StorageConfig.from_env()
 
 logger = logging.getLogger(__name__)
 
-# maxsize=1 bounds parsed memory. Cached values are path-free, while every
-# filesystem read reacquires a lease, so directory eviction cannot stale them.
-SESSION_CACHE_SIZE = 1
+# Default to one parsed session for 512 MB deployments. The cache key includes
+# the leased directory and mtime so replacing a recording invalidates it.
+try:
+    SESSION_CACHE_SIZE = max(1, int(os.environ.get("RACELENS_SESSION_CACHE_SIZE", "1")))
+except ValueError:
+    SESSION_CACHE_SIZE = 1
 
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
@@ -151,7 +154,7 @@ _ping_stats: dict[str, Any] = {
 }
 
 
-@lru_cache(maxsize=SESSION_CACHE_SIZE)
+@lru_cache(maxsize=1)
 def _radio_worker():
     """Lazy singleton: whisper model loads only when live radio actually shows up."""
     from racelens.radio.transcribe import TranscriptWorker
@@ -506,7 +509,7 @@ def _engine(session_id: str) -> ReplayEngine:
             )
 
 
-@lru_cache(maxsize=1)  # One parsed payload keeps Render's 512 MB instance bounded.
+@lru_cache(maxsize=SESSION_CACHE_SIZE)
 def _positions_data_cached(session_id: str, fixtures_dir: str, mtime: float) -> dict | None:
     path = Path(fixtures_dir) / f"{session_id}.positions.json"
     if not path.is_file():
