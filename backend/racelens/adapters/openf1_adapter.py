@@ -418,19 +418,26 @@ def _pits_to_events(
         if dn is None or (lap_value is not None and lap_no is None):
             continue
         drv = driver_map.get(dn, str(dn))
-        pit_duration = row.get("pit_duration")
         date = _parse_iso(row.get("date"))
         if date is None:
             continue
-        t_in_ms = to_ms(date)
-        events.append(mk(sid, "PitIn", t_in_ms, drv, lap=lap_no,
-                         pit_duration_s=float(pit_duration) if pit_duration else None))
-        if pit_duration is not None:
-            try:
-                t_out_ms = to_ms(date + float(pit_duration))
-                events.append(mk(sid, "PitOut", t_out_ms, drv, lap=lap_no))
-            except (TypeError, ValueError):
-                pass
+        # Lane timing is stamped at exit. Legacy pit_duration-only rows use entry time.
+        at_exit = "lane_duration" in row
+        raw = row.get("lane_duration", row.get("pit_duration"))
+        try:
+            duration = float(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            continue
+        if duration is not None and (not math.isfinite(duration) or duration < 0):
+            continue
+        if at_exit and duration is None:
+            continue
+        entry = date - duration if at_exit and duration is not None else date
+        if to_ms(entry) < 0:
+            continue
+        events.append(mk(sid, "PitIn", to_ms(entry), drv, lap=lap_no, pit_duration_s=duration))
+        if duration is not None:
+            events.append(mk(sid, "PitOut", to_ms(entry + duration), drv, lap=lap_no))
     return events
 
 
@@ -636,17 +643,20 @@ def _rows_to_events(
     if t0_posix is None:
         return events
 
+    def signed_ms(posix: float) -> int:
+        return round((posix - t0_posix) * 1000)
+
     def to_ms(posix: float) -> int:
-        return max(0, round((posix - t0_posix) * 1000))
+        return max(0, signed_ms(posix))
 
     events.extend(_laps_to_events(lap_rows, driver_map, sid, to_ms, mk))
     events.extend(_position_to_events(pos_rows, driver_map, sid, to_ms, mk))
-    events.extend(_pits_to_events(pit_rows, driver_map, sid, to_ms, mk))
+    events.extend(_pits_to_events(pit_rows, driver_map, sid, signed_ms, mk))
     events.extend(_stints_to_events(stint_rows, lap_rows, driver_map, sid, to_ms, mk))
     events.extend(_intervals_to_events(interval_rows, driver_map, sid, to_ms, mk))
     # Keep prestart message identity; leave other helpers' sampling clocks unchanged.
     events.extend(_race_control_to_events(
-        rc_rows, sid, lambda date: round((date - t0_posix) * 1000), mk,
+        rc_rows, sid, signed_ms, mk,
     ))
 
     # TODO(live-map): OpenF1 /location endpoint streams X/Y car positions at ~3.7 Hz

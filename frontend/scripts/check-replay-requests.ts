@@ -86,7 +86,7 @@ function replayRig() {
     clearTimeout(id: number) { timers.delete(id) },
   }
   const api = {
-    getTimeline: async () => ({ session_id: 'race', start_ms: 1000, end_ms: 100_000, lights_out_ms: 1000, laps: [] }),
+    getTimeline: async () => ({ session_id: 'race', start_ms: 1000, end_ms: 100_000, lights_out_ms: 1000, lap_marks: {} }),
     getMarkers: async () => ({ markers: [] }),
     getState: (_sid: string, atMs: number) => new Promise((resolve) => requests.push({ atMs, resolve })),
     getInsights: async () => ({ insights: [] }),

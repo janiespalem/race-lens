@@ -18,6 +18,7 @@ function mapRig() {
   }
   const react = {
     memo: (component: any) => component,
+    useMemo: memo,
     createElement: (type: any, props: any, ...children: any[]) => ({ type, props, children }),
     useState(initial: any) {
       const i = cursor++
@@ -45,9 +46,12 @@ function mapRig() {
   }).outputText
   const imports: Record<string, any> = {
     react: { ...react, default: react },
+    'react-dom': { createPortal: (element: unknown) => element },
     '../../api/client': { getTrack: () => new Promise(() => {}), getLiveTrack: () => new Promise(() => {}) },
+    '../../lib/mapLayout': {mapLayout:()=>({})},
+    '../../lib/stints': {},
     '../../lib/battles': { battlePair: () => [] },
-    '../../lib/trackGeometry': {},
+    '../../lib/trackGeometry': {buildPathD:()=>'',startFinishLine:()=>null},
     '../../lib/trackInterpolation': { hasFinishedRace: () => false },
     '../../lib/liveTrack': {},
     '../../lib/raceControl': { localYellowSummary: () => null },
@@ -65,7 +69,7 @@ function mapRig() {
     (id: number) => timers.delete(id),
   )
   let props = { sessionId: 'race', atMs: 0, live: false, playing: true, playbackSpeed: 1,
-    drivers: { VER: {} }, classification: ['VER'], positionsData: null, recentPasses: [] as any[] }
+    drivers: { VER: {} }, classification: ['VER'], positionsData: { drivers:{VER:[[0,0]]},tick_ms:1000,start_ms:10000 }, recentPasses: [] as any[] }
   const rings = (node: any): number => !node || typeof node !== 'object' ? 0
     : Array.isArray(node) ? node.reduce((n, child) => n + rings(child), 0)
     : (node.props?.className === 'overtake-ring' ? 1 : 0) + rings(node.children)

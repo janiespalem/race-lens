@@ -1,201 +1,189 @@
-import { useState, type ReactNode } from 'react'
-import { sessionMeta, sessionTypeLabel } from '../../lib/format'
-import type { Lang, Level } from './useReplay'
-import { DriverOfDayPanel } from './DriverOfDayPanel'
-import { HighlightsPanel } from './HighlightsPanel'
+import { useRef, useState, type ReactNode } from 'react'
+import { eventLabel, sessionMeta, sessionTypeLabel } from '../../lib/format'
+import type { Lang } from './replayTypes'
 import type { DeskMode } from './workspace'
-
-type AppMode = 'replay' | 'live'
-
 type Props = {
   sessionId: string | null
+  sessionName?: string | null
   lap: number
   totalLaps: number | null
   lang: Lang
-  level: Level
-  mode: AppMode
-  liveAvailable: boolean
-  liveNowAvailable: boolean
+  mode: 'replay' | 'live'
   projection: boolean
-  voice: boolean
   desk: DeskMode
   customEditing: boolean
-  onModeChange: (mode: AppMode) => void
-  onLang: (lang: Lang) => void
-  onLevel: (level: Level) => void
-  onProjection: (on: boolean) => void
-  onVoice: (on: boolean) => void
-  onDeskChange: (desk: DeskMode) => void
+  onDeskChange: (v: DeskMode) => void
   onEditCustom: () => void
-  onSeek?: (ms: number) => void
-  onSettingsOpen?: () => void
-  onCatalogOpen?: () => void
-  sessionStatus?: string
-  atMs?: number
-  anchoredHighlights?: boolean
-  anchoredDotd?: boolean
-  /** Live-only session badge text, e.g. "SILVERSTONE · RACE". */
-  sessionName?: string | null
+  onProjection: (v: boolean) => void
+  onSettingsOpen: () => void
+  onCatalogOpen: () => void
   companion?: ReactNode
+  status?: ReactNode
+  onFormation?: () => void
+  onReset?: () => void
+  onCenter?: () => void
+  center?: string
 }
-
-export function TopBar({ sessionId, lap, totalLaps, lang, level, mode, liveAvailable, liveNowAvailable, projection, voice, desk, customEditing, onModeChange, onLang, onLevel, onProjection, onVoice, onDeskChange, onEditCustom, onSeek, onSettingsOpen, onCatalogOpen, sessionStatus, atMs, anchoredHighlights = true, anchoredDotd = true, sessionName, companion }: Props) {
+export function TopBar({
+  sessionId,
+  sessionName,
+  lap,
+  totalLaps,
+  lang,
+  mode,
+  projection,
+  desk,
+  onDeskChange,
+  onEditCustom,
+  onProjection,
+  onSettingsOpen,
+  onCatalogOpen,
+  companion,
+  status,
+  onFormation,
+  onReset,
+  onCenter,
+  center,
+}: Props) {
+  const ru = lang === 'ru'
   const current = sessionId ? sessionMeta(sessionId) : null
-  const sessionTriggerLabel = current?.year
-    ? `${current.year} · ${current.event} · ${sessionTypeLabel(current.type, lang)}`
-    : (lang === 'ru' ? 'ГОД · ЭТАП · СЕССИЯ' : 'YEAR · EVENT · SESSION')
-  const [layersOpen, setLayersOpen] = useState(false)
-  // LAYERS badge lights up when any optional layer is active.
-  const anyLayer = projection || voice || level === 'beginner' || desk === 'custom' || customEditing
+  const [open, setOpen] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  function close() {
+    setOpen(false)
+    trigger.current?.focus()
+  }
   return (
-    <div className="top">
-      <div className="ident">
-        <span>RACE LENS</span>
+    <header className="top">
+      <button className="catalog-open" onClick={onCatalogOpen} aria-label={ru ? 'Архив гонок' : 'Race archive'}>
+        <i className="brand" />
+        <b>Race Lens</b>
+        <span>☰</span>
+      </button>
+      <div className="sess">
+        {current ? (
+          <>
+            <strong>{eventLabel(current.event, lang)}</strong>{' '}
+            <span>
+              {current.year} · {sessionTypeLabel(current.type, lang)}
+            </span>
+          </>
+        ) : mode === 'live' ? (
+          <strong>
+            {sessionName
+              ?.split(' · ')
+              .map((part) => (ru ? sessionTypeLabel(part, lang) : part))
+              .join(' · ') ?? 'Live'}
+          </strong>
+        ) : null}
       </div>
-
-      {mode === 'replay' ? (
-        <div className="sess">
-          {onCatalogOpen && (
-            <button type="button" className="catalog-open" onClick={onCatalogOpen}>
-              {sessionTriggerLabel}
-            </button>
-          )}
-        </div>
-      ) : (
-        <div className="sess">
-          <b>{(lang === 'ru' ? 'ЭФИР' : 'LIVE')}</b>
-          <i>{sessionName ? `${lang === 'ru' ? sessionName.split(' · ').map((part) => sessionTypeLabel(part, lang)).join(' · ') : sessionName} · ` : (lang === 'ru' ? 'С задержкой · ' : 'Near-live · ')}{lang === 'ru' ? 'Данные F1' : 'F1 feed'}</i>
+      {lap > 0 && (
+        <div className="lapbox">
+          {ru ? 'Круг' : 'Lap'} <b>{lap}</b>
+          {totalLaps ? ' / ' + totalLaps : ''}
         </div>
       )}
-
-      <div className="top-toggles">
-        {/* Mode toggle — always visible */}
-        <div className="tog-group">
-          <button
-            type="button"
-            className={`tog${mode === 'replay' ? ' tog-on' : ''}`}
-            onClick={() => onModeChange('replay')}
-          >{(lang === 'ru' ? 'ПОВТОР' : 'REPLAY')}</button>
-          {liveAvailable && (
-            <button
-              type="button"
-              className={`tog${mode === 'live' ? ' tog-on' : ''}`}
-              onClick={() => onModeChange('live')}
-            >{lang === 'ru' ? (liveNowAvailable ? 'СЕЙЧАС В ЭФИРЕ' : 'ЭФИР') : (liveNowAvailable ? 'LIVE NOW' : 'LIVE')}</button>
-          )}
-        </div>
-        {/* LAYERS popover — collects the optional view layers so the bar stays clean. */}
-        <div className="tog-group tog-group--secondary layers-wrap">
-          <button
-            type="button"
-            className={`tog${anyLayer ? ' tog-on' : ''}`}
-            aria-expanded={layersOpen}
-            onClick={() => setLayersOpen((o) => !o)}
-          >{(lang === 'ru' ? 'СЛОИ ▾' : 'LAYERS ▾')}</button>
-          {layersOpen && (
-            <>
-              <div className="layers-backdrop" onClick={() => setLayersOpen(false)} />
-              <div className="layers-pop" role="menu">
-                <div className="layer-row">
-                  <span className="layer-name">{(lang === 'ru' ? 'ПОДРОБНОСТИ' : 'DETAIL')}</span>
-                  <div className="tog-group">
-                    <button
-                      type="button"
-                      className={`tog${level === 'beginner' ? ' tog-on' : ''}`}
-                      onClick={() => onLevel('beginner')}
-                    >{(lang === 'ru' ? 'НОВИЧОК' : 'ROOKIE')}</button>
-                    <button
-                      type="button"
-                      className={`tog${level === 'pro' ? ' tog-on' : ''}`}
-                      onClick={() => onLevel('pro')}
-                    >{(lang === 'ru' ? 'ЭКСПЕРТ' : 'PRO')}</button>
-                  </div>
-                </div>
-                <div className="layer-row">
-                  <span className="layer-name">{(lang === 'ru' ? 'РАСКЛАДКА' : 'DESK')}</span>
-                  <div className="tog-group">
-                    {(['classic', 'custom'] as const).map((value) => (
-                      <button
-                        type="button"
-                        className={`tog${desk === value ? ' tog-on' : ''}`}
-                        key={value}
-                        onClick={() => {
-                          onDeskChange(value)
-                          setLayersOpen(false)
-                        }}
-                      >{lang === 'ru' ? (value === 'classic' ? 'КЛАССИКА' : 'СВОЯ') : value.toUpperCase()}</button>
-                    ))}
-                  </div>
-                </div>
+      {status}
+      <div className="actions">
+        {companion}
+        <div
+          className="layers"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation()
+              close()
+            }
+          }}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false)
+          }}
+        >
+          <button ref={trigger} aria-expanded={open} onClick={() => setOpen(!open)}>
+            {ru ? 'Вид' : 'View'} ▾
+          </button>
+          {open && (
+            <div className="layers-pop">
+              <div className="desks">
                 <button
-                  type="button"
-                  className={`layer-row layer-toggle${projection ? ' on' : ''}`}
-                  onClick={() => onProjection(!projection)}
-                >
-                  <span className="layer-name">{(lang === 'ru' ? 'ПРОГНОЗ ТЕМПА' : 'PACE OUTLOOK')}</span>
-                  <span className="layer-state">{lang === 'ru' ? (projection ? 'ВКЛ' : 'ВЫКЛ') : (projection ? 'ON' : 'OFF')}</span>
-                </button>
-                <button
-                  type="button"
-                  className={`layer-row layer-toggle${voice ? ' on' : ''}`}
-                  onClick={() => onVoice(!voice)}
-                >
-                  <span className="layer-name">{(lang === 'ru' ? 'ГОЛОС' : 'VOICE')}</span>
-                  <span className="layer-state">{lang === 'ru' ? (voice ? 'ВКЛ' : 'ВЫКЛ') : (voice ? 'ON' : 'OFF')}</span>
-                </button>
-                <button
-                  type="button"
-                  className={`layer-row layer-toggle${customEditing ? ' on' : ''}`}
+                  aria-pressed={desk === 'classic'}
                   onClick={() => {
-                    setLayersOpen(false)
-                    onEditCustom()
+                    onDeskChange('classic')
+                    close()
                   }}
                 >
-                  <span className="layer-name">{(lang === 'ru' ? 'НАСТРОИТЬ' : 'EDIT CUSTOM')}</span>
-                  <span className="layer-state">{customEditing ? (lang === 'ru' ? 'ПРАВКА' : 'EDITING') : '→'}</span>
+                  {ru ? 'Основная' : 'Classic'}
+                </button>
+                <button
+                  aria-pressed={desk === 'custom'}
+                  onClick={() => {
+                    onDeskChange('custom')
+                    close()
+                  }}
+                >
+                  {ru ? 'Своя' : 'Custom'}
+                </button>
+                <button
+                  onClick={() => {
+                    onEditCustom()
+                    close()
+                  }}
+                >
+                  {ru ? 'Редактор виджетов' : 'Edit widgets'}
                 </button>
               </div>
-            </>
+              {desk === 'classic' && (
+                <button
+                  onClick={() => {
+                    onCenter?.()
+                    close()
+                  }}
+                >
+                  {center === 'track'
+                    ? ru
+                      ? 'Борьба вместо карты'
+                      : 'Show battles'
+                    : ru
+                      ? 'Показать карту'
+                      : 'Show track'}
+                </button>
+              )}
+              <button aria-pressed={projection} onClick={() => onProjection(!projection)}>
+                {ru ? 'Прогноз темпа' : 'Pace outlook'} {projection ? '✓' : '+'}
+              </button>
+              {onFormation && (
+                <button
+                  onClick={() => {
+                    onFormation()
+                    close()
+                  }}
+                >
+                  {ru ? 'К началу прогрева' : 'Formation start'}
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  onReset?.()
+                  close()
+                }}
+              >
+                {ru ? 'Вернуть вид с картой' : 'Restore map view'}
+              </button>
+            </div>
           )}
         </div>
-        <div className="tog-group tog-group--secondary" aria-label={(lang === 'ru' ? 'Язык' : 'Language')}>
-          <button
-            type="button"
-            className={`tog${lang === 'en' ? ' tog-on' : ''}`}
-            onClick={() => onLang('en')}
-          >EN</button>
-          <button
-            type="button"
-            className={`tog${lang === 'ru' ? ' tog-on' : ''}`}
-            onClick={() => onLang('ru')}
-          >RU</button>
-        </div>
+        <button
+          className="settings-btn"
+          onClick={onSettingsOpen}
+          aria-label={ru ? 'Открыть настройки' : 'Open settings'}
+        >
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6">
+            <path d="M1 6h4m4 0h10M1 14h10m4 0h4" />
+            <circle cx="7" cy="6" r="2" />
+            <circle cx="13" cy="14" r="2" />
+          </svg>
+          <span>{ru ? 'Настройки' : 'Settings'}</span>
+        </button>
       </div>
-
-      {/* Replay review panels; the catalog owns session selection. */}
-      {mode === 'replay' && sessionId && onSeek && (anchoredHighlights || anchoredDotd) && (
-        <div className="top-panels">
-          {anchoredHighlights && <HighlightsPanel sessionId={sessionId} lang={lang} untilMs={atMs} onSeek={onSeek} />}
-          {anchoredDotd && <DriverOfDayPanel sessionId={sessionId} lang={lang} sessionStatus={sessionStatus} lap={lap} totalLaps={totalLaps} atMs={atMs} />}
-        </div>
-      )}
-
-      {/* Settings button — visible on tablet/mobile only (CSS controls display) */}
-      <button
-        type="button"
-        className="settings-btn"
-        onClick={onSettingsOpen}
-        title={(lang === 'ru' ? 'Настройки' : 'Settings')}
-        aria-label={(lang === 'ru' ? 'Открыть настройки' : 'Open settings')}
-      >&#9881;</button>
-
-      {companion}
-
-      <div className="lapbox">
-        <span className="word">{(lang === 'ru' ? 'КРУГ' : 'LAP')}</span>
-        <span className="n">{lap || '—'}</span>
-        <span className="of">/ {totalLaps ?? '—'}</span>
-      </div>
-    </div>
+    </header>
   )
 }

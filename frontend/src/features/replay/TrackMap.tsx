@@ -1,14 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { TrackData } from '../../api/client'
 import { getLiveTrack, getTrack } from '../../api/client'
 import type { Battle, DriverState, RecentPass } from '../../api/types'
-import { battlePair } from '../../lib/battles'
+import { mapLayout } from '../../lib/mapLayout'
 import type { PositionsData } from '../../lib/liveGaps'
-import { buildPathD, startFinishLine } from '../../lib/trackGeometry'
-import { hasFinishedRace, sectorBoundaryMarkers } from '../../lib/trackInterpolation'
+import { compoundLabel } from '../../lib/stints'
+import { hasFinishedRace } from '../../lib/trackInterpolation'
 import { isRetryableLiveTrackError, LIVE_TRACK_RETRY_MS } from '../../lib/liveTrack'
 import { teamColor } from './teamColors'
-import { localYellowSummary } from '../../lib/raceControl'
+
 import { useTrackAnimation } from './useTrackAnimation'
 import type { Lang } from './replayTypes'
 
@@ -27,58 +28,37 @@ type Props = {
   /** Session time (ms) when current neutralisation started — for elapsed timer in badge. */
   neutralizationStartMs?: number | null
   selectedIds?: string[]
-  /** Positions telemetry data lifted from parent (useReplay). If null, schematic mode is used. */
+
   positionsData: PositionsData | null
   /** Active battles for on-map highlights */
   battles?: Battle[]
   /** Overtakes in the last ~20s of session time — drives the on-map overtake flash. */
   recentPasses?: RecentPass[]
+  onSelectDriver?: (id: string) => void
+  presented?: { current: number }
   live?: boolean
 }
 
 /** How long the overtake flash ring stays on a driver after their pass. */
 const OVERTAKE_FLASH_MS = 3_000
 
-// Pit lane overlay — fixed position in bottom-left of SVG coordinate space
-// These are SVG units, sized relative to typical 600x400 viewbox
-const PIT_BOX_X = 10
-const PIT_BOX_Y_TOP = 320
-const PIT_BOX_HEIGHT = 60
-const PIT_BOX_CAR_Y = PIT_BOX_Y_TOP + 38
-const PIT_CAR_SPACING = 26
-
-function statusWatermark(status: string, lang: Lang, sectorFlags?: Record<string, 'yellow' | 'double_yellow'>): { text: string; color: string } | null {
-  if (status === 'red_flag') return { text: lang === 'ru' ? 'КРАСНЫЙ ФЛАГ' : 'RED FLAG', color: '#cc0000' }
-  if (status === 'safety_car') return { text: lang === 'ru' ? 'SC' : 'SAFETY CAR', color: '#f2a900' }
-  if (status === 'vsc') return { text: lang === 'ru' ? 'VSC' : 'VIRTUAL SC', color: '#f2a900' }
-  const local = localYellowSummary(sectorFlags, lang)
-  return local ? { text: local, color: '#f2a900' } : null
-}
-
-function trackStrokeColor(status: string): string {
-  if (status === 'safety_car' || status === 'vsc') return '#f2a900'
-  if (status === 'red_flag') return '#cc0000'
-  return '#26262e'
-}
-
-function trackShadow(status: string): string | undefined {
-  if (status === 'safety_car' || status === 'vsc')
-    return '0 0 18px 6px #f2a900aa'
-  if (status === 'red_flag') return '0 0 18px 6px #cc0000aa'
-  return undefined
-}
-
-/** Format elapsed ms as M:SS */
-function fmtElapsed(ms: number): string {
-  const totalSec = Math.max(0, Math.floor(ms / 1000))
-  const m = Math.floor(totalSec / 60)
-  const s = totalSec % 60
-  return `${m}:${s.toString().padStart(2, '0')}`
-}
-
 export const TrackMap = React.memo(function TrackMap({
-  lang = 'en', sessionId, atMs, playing, playbackSpeed, drivers, classification, totalLaps, sessionStatus, controlMode, sectorFlags, neutralizationStartMs,
-  selectedIds = [], positionsData, battles = [], recentPasses = [], live = false,
+  lang = 'en',
+  sessionId,
+  atMs,
+  playing,
+  playbackSpeed,
+  drivers,
+  classification,
+  totalLaps,
+  sessionStatus,
+  controlMode,
+  onSelectDriver,
+  selectedIds = [],
+  positionsData,
+  recentPasses = [],
+  presented,
+  live = false,
 }: Props) {
   const [trackData, setTrackData] = useState<TrackData | null>(null)
   const [trackError, setTrackError] = useState(false)
@@ -96,11 +76,14 @@ export const TrackMap = React.memo(function TrackMap({
     const previous = previousFrameRef.current
     // Rewind starts a new replay viewing epoch. Live timestamp corrections do
     // not: replaying their recent passes would flash the same overtake twice.
-    if (previous && (previous.sessionId !== sessionId || previous.live !== live || (!live && atMs < previous.atMs))) {
+    if (
+      previous &&
+      (previous.sessionId !== sessionId || previous.live !== live || (!live && atMs < previous.atMs))
+    ) {
       seenPassKeysRef.current.clear()
       for (const timer of flashTimersRef.current.values()) clearTimeout(timer)
       flashTimersRef.current.clear()
-      setFlashingIds((ids) => ids.size ? new Set() : ids)
+      setFlashingIds((ids) => (ids.size ? new Set() : ids))
     }
     previousFrameRef.current = { atMs, sessionId, live }
     for (const p of recentPasses) {
@@ -145,11 +128,6 @@ export const TrackMap = React.memo(function TrackMap({
     }
   }, [])
 
-  const { pathRef, registerCar } = useTrackAnimation({
-    atMs, playing, playbackSpeed, drivers, classification, sessionStatus, positionsData,
-    progressPath: trackData?.progress_points,
-  })
-
   // Fetch track data whenever session changes
   useEffect(() => {
     let cancelled = false
@@ -161,7 +139,9 @@ export const TrackMap = React.memo(function TrackMap({
     const loadTrack = () => {
       const request = live ? getLiveTrack() : getTrack(sessionId!)
       request
-        .then((d) => { if (!cancelled) setTrackData(d) })
+        .then((d) => {
+          if (!cancelled) setTrackData(d)
+        })
         .catch((error: unknown) => {
           if (cancelled) return
           if (live && isRetryableLiveTrackError(error)) {
@@ -180,282 +160,239 @@ export const TrackMap = React.memo(function TrackMap({
   }, [live, sessionId])
 
   const status = controlMode ?? sessionStatus ?? ''
-  const watermark = statusWatermark(status, lang, sectorFlags)
-  const trackStroke = trackStrokeColor(status)
-  const trackShadowFilter = trackShadow(status)
-  const elapsedTimer = watermark && neutralizationStartMs != null
-    ? fmtElapsed(atMs - neutralizationStartMs)
-    : null
-  const top3 = classification.slice(0, 3)
-  const hasFocus = selectedIds.length > 0
+  const [full, setFull] = useState(false)
+  const exit = useRef<HTMLButtonElement>(null)
+  const wasFull = useRef(false)
+  useEffect(() => {
+    if (full || wasFull.current) exit.current?.focus()
+    wasFull.current = full
+    if (!full) return
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setFull(false)
+      }
+      if (e.key === 'Tab') {
+        const last = exit.current?.closest('.map')?.querySelectorAll<SVGElement>('g[visibility=visible]')
+        const first = exit.current?.closest('.map')?.querySelector('button')
+        const end = last?.length ? last[last.length - 1] : exit.current
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault()
+          end?.focus()
+        } else if (!e.shiftKey && document.activeElement === end) {
+          e.preventDefault()
+          first?.focus()
+        }
+      }
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [full])
+  const canvas = useRef<SVGSVGElement>(null)
+  const [size, setSize] = useState({ width: 600, height: 400 })
+  const [codes, setCodes] = useState(false)
+  const [hover, setHover] = useState<string | null>(null)
+  useEffect(() => {
+    if (!canvas.current) return
+    const resize = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect
+      if (width && height) setSize({ width, height })
+    })
+    resize.observe(canvas.current)
+    return () => resize.disconnect()
+  }, [full])
+  const layout = React.useMemo(() => mapLayout(trackData, size.width, size.height), [trackData, size])
+  const { registerCar } = useTrackAnimation({
+    presented,
+    layout,
+    atMs,
+    playing,
+    playbackSpeed,
+    positionsData,
+    progressPath: trackData?.progress_points,
+  })
 
-  const [vw, vh] = trackData?.viewbox ?? [600, 400]
-  const pathD = trackData ? buildPathD(trackData.points) : ''
-  const sf = trackData ? startFinishLine(trackData.points) : null
-
-  const pitDrivers = classification.filter(id => drivers[id]?.in_pit)
-
-  // Cars to draw: union of state classification and telemetry drivers, so the
-  // formation lap (before any timing events exist) still shows cars from the
-  // position telemetry.
-  const carIds = positionsData
-    ? Array.from(new Set<string>([...classification, ...Object.keys(positionsData.drivers)]))
-    : classification
-
-  return (
-    <div className="map">
-      <svg viewBox={`0 0 ${vw} ${vh}`} preserveAspectRatio="xMidYMid meet" fill="none" style={{ width: '100%', height: '100%' }}>
-        {trackError && (
-          <text
-            x={vw / 2}
-            y={vh / 2}
-            textAnchor="middle"
-            dominantBaseline="middle"
-            fill="#55555f"
-            fontSize={18}
-            fontFamily="'Barlow Condensed', sans-serif"
-            letterSpacing="0.2em"
-          >
-            {lang === 'ru' ? 'НЕТ ДАННЫХ ТРАССЫ' : 'NO TRACK DATA'}
-          </text>
-        )}
-
+  const ru = lang === 'ru'
+  const ids = React.useMemo(
+    () =>
+      Array.from(new Set([...classification, ...Object.keys(positionsData?.drivers ?? {})])).filter(
+        (id) => !drivers[id]?.retired && !hasFinishedRace(drivers[id]?.laps_completed, totalLaps),
+      ),
+    [classification, positionsData, drivers, totalLaps],
+  )
+  const idx = positionsData ? Math.floor((atMs - positionsData.start_ms) / positionsData.tick_ms) : -1
+  const count = ids.filter(
+    (id) =>
+      positionsData?.drivers[id]?.[idx] != null ||
+      (trackData?.progress_points && positionsData?.progress?.[id]?.[idx] != null),
+  ).length
+  const detail = hover ? drivers[hover] : null
+  const stroke =
+    status === 'red_flag' ? '#ff6464' : status === 'safety_car' || status === 'vsc' ? '#ffcb48' : '#cad4d1'
+  const gapStart = React.useMemo(() => {
+    if (!positionsData || idx < 0 || !ids.length || count === ids.length) return null
+    let i = idx
+    const incomplete = (n: number) =>
+      ids.some(
+        (id) =>
+          positionsData.drivers[id]?.[n] == null &&
+          (!trackData?.progress_points || positionsData.progress?.[id]?.[n] == null),
+      )
+    while (i > 0 && i > idx - 120 && incomplete(i - 1)) i--
+    return Math.floor(((idx - i) * positionsData.tick_ms) / 1000)
+  }, [positionsData, idx, ids, count, trackData])
+  const label = trackError
+    ? ru
+      ? 'Нет контура трассы'
+      : 'Track unavailable'
+    : !trackData
+      ? ru
+        ? 'Загрузка трассы…'
+        : 'Loading circuit…'
+      : !positionsData
+        ? ru
+          ? 'Нет координат'
+          : 'No coordinates'
+        : !ids.length && sessionStatus === 'finished'
+          ? ru
+            ? 'Финиш'
+            : 'Finished'
+          : !count
+            ? ru
+              ? 'Нет точек на этой отметке'
+              : 'No samples at this time'
+            : (ru ? 'Телеметрия' : 'Telemetry') +
+              ' · ' +
+              count +
+              '/' +
+              ids.length +
+              (count < ids.length ? (ru ? ' · пропуски' : ' · gaps') : '')
+  const map = (
+    <div
+      className={'map' + (full ? ' full' : '')}
+      role={full ? 'dialog' : undefined}
+      aria-modal={full || undefined}
+    >
+      <div className="map-tools">
+        <span>
+          {label}
+          {gapStart != null && gapStart > 0 ? ' ≥ ' + gapStart + (ru ? ' с' : ' s') : ''}
+        </span>
+        <button aria-pressed={codes} onClick={() => setCodes((v) => !v)}>
+          {ru ? 'Коды' : 'Codes'}
+        </button>
+        <button
+          ref={exit}
+          onClick={() => {
+            setHover(null)
+            setFull(!full)
+          }}
+        >
+          {full ? (ru ? 'Свернуть' : 'Exit') : ru ? 'На весь экран' : 'Full screen'}
+        </button>
+      </div>
+      {detail && (
+        <div className="map-detail" role="status">
+          <b>
+            {hover} · P{detail.rank ?? detail.position ?? '—'}
+          </b>
+          <span>
+            {compoundLabel(detail.tyre_compound, lang)} · {detail.tyre_age_laps ?? '—'} {ru ? 'кр.' : 'laps'}
+          </span>
+          <span>
+            {detail.rank === 1
+              ? ru
+                ? 'Лидер'
+                : 'Leader'
+              : (ru ? 'Интервал ' : 'Interval ') +
+                (detail.interval_s == null
+                  ? '—'
+                  : (detail.estimated_interval ? '≈' : '') +
+                    detail.interval_s.toFixed(detail.estimated_interval ? 2 : 3) +
+                    (ru ? ' с' : ' s'))}
+          </span>
+        </div>
+      )}
+      <svg
+        ref={canvas}
+        viewBox={`0 0 ${size.width} ${size.height}`}
+        fill="none"
+        aria-label={ru ? 'Карта трассы' : 'Circuit map'}
+      >
         {trackData && (
           <>
-            {trackShadowFilter && (
-              <defs>
-                <filter id="track-glow" x="-20%" y="-20%" width="140%" height="140%">
-                  <feDropShadow dx="0" dy="0" stdDeviation="5" floodColor={watermark?.color ?? '#f2a900'} floodOpacity="0.7" />
-                </filter>
-              </defs>
+            <path d={layout.path} stroke="#3b4c4e" strokeWidth={6} strokeLinejoin="round" />
+            <path d={layout.path} stroke={stroke} strokeWidth={2.8} strokeLinejoin="round" />
+            {layout.pit && (
+              <polyline points={layout.pit} stroke="#8bb4af" strokeWidth="1.6" strokeLinejoin="round" />
             )}
-            {/* Track base */}
-            <path
-              d={pathD}
-              stroke={trackStroke}
-              strokeWidth={12}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              fill="none"
-              filter={trackShadowFilter ? 'url(#track-glow)' : undefined}
-            />
-            {/* Invisible measurement path */}
-            <path ref={pathRef} d={pathD} stroke="none" fill="none" />
-            {/* Start/finish line */}
-            {sf && (
-              <line
-                x1={sf.x1}
-                y1={sf.y1}
-                x2={sf.x2}
-                y2={sf.y2}
-                stroke="#ffffff"
-                strokeWidth={1.5}
-                strokeLinecap="round"
-              />
-            )}
-            {/* Corner numbers */}
-            {(trackData.corners ?? []).map((c) => (
-              <text
-                key={`c${c.number}`}
-                x={c.x + 4}
-                y={c.y - 4}
-                textAnchor="start"
-                dominantBaseline="auto"
-                fill="#8a8a9a"
-                fontSize={10}
-                fontFamily="'Barlow Condensed', sans-serif"
-                letterSpacing="0"
-                pointerEvents="none"
-              >
-                {c.number}
+            {layout.flag && <line {...layout.flag} stroke="#fff" strokeWidth={4} strokeDasharray="2 2" />}
+            {layout.splits.map(([x, y], i) => (
+              <circle key={i} cx={x} cy={y} r={3} stroke="#192326" strokeWidth={1.5} fill="#75e2ce" />
+            ))}
+            {layout.marks.map(({ x, y, text, kind }) => (
+              <text key={text} x={x} y={y} className={'map-mark ' + kind}>
+                {text}
               </text>
             ))}
-            {/* Timing sectors, not marshal zones. Older archives simply omit these. */}
-            {sectorBoundaryMarkers(trackData.progress_points, trackData.sector_boundaries)
-              .map(({ sector, position: [x, y] }) => (
-                <g key={`sector-${sector}`}>
-                  <title>{lang === 'ru' ? `Конец сектора ${sector} · по телеметрии` : `End of sector ${sector} · telemetry mapped`}</title>
-                  <circle cx={x} cy={y} r={4} fill="#080a10" stroke="#b7dfed" strokeWidth={1.5} />
-                  <text
-                    x={x + 8} y={y + 13} fill="#b7dfed" fontSize={11}
-                    fontFamily="'Barlow Condensed', sans-serif" fontWeight={700}
-                    stroke="#080a10" strokeWidth={3} paintOrder="stroke" pointerEvents="none"
-                  >{`S${sector}/S${sector === 3 ? 1 : sector + 1}`}</text>
-                </g>
-              ))}
           </>
         )}
-
-        {/* Pit lane pocket */}
-        {trackData && (
-          <g>
-            {/* Background rect */}
-            <rect
-              x={PIT_BOX_X - 6}
-              y={PIT_BOX_Y_TOP}
-              width={Math.max(80, pitDrivers.length * PIT_CAR_SPACING + 20)}
-              height={PIT_BOX_HEIGHT}
-              fill="#0c0c0fcc"
-              stroke="#f2a90066"
-              strokeWidth={1}
-              rx={2}
-            />
-            {/* PIT LANE label */}
-            <text
-              x={PIT_BOX_X}
-              y={PIT_BOX_Y_TOP + 13}
-              fill="#f2a900bb"
-              fontSize={12}
-              fontFamily="'Barlow Condensed', sans-serif"
-              fontWeight={700}
-              letterSpacing="0.18em"
-            >
-              {lang === 'ru' ? 'ПИТ-ЛЕЙН' : 'PIT LANE'}
-            </text>
-            {/* Count badge */}
-            {pitDrivers.length > 0 && (
-              <text
-                x={PIT_BOX_X}
-                y={PIT_BOX_Y_TOP + 26}
-                fill="#f2a90077"
-                fontSize={9}
-                fontFamily="'Barlow Condensed', sans-serif"
-                fontWeight={600}
-                letterSpacing="0.08em"
-              >
-                {lang === 'ru' ? `В БОКСАХ: ${pitDrivers.length}` : `${pitDrivers.length} IN PITS`}
-              </text>
-            )}
-          </g>
-        )}
-
-        {/* Status badge — prominent overlay for SC/VSC/red flag */}
-        {watermark && (
-          <g>
-            {/* Badge background pill */}
-            <rect
-              x={vw / 2 - 96}
-              y={vh / 2 - 22}
-              width={192}
-              height={44}
-              rx={6}
-              fill={watermark.color}
-              opacity={0.92}
-            />
-            <text
-              x={vw / 2}
-              y={elapsedTimer ? vh / 2 - 5 : vh / 2}
-              textAnchor="middle"
-              dominantBaseline="middle"
-              fill="#000"
-              fontSize={elapsedTimer ? 20 : (sectorFlags && Object.keys(sectorFlags).length ? 15 : 24)}
-              fontStyle="italic"
-              fontWeight={900}
-              fontFamily="'Barlow Condensed', sans-serif"
-              letterSpacing="0.08em"
-            >
-              {watermark.text}
-            </text>
-            {elapsedTimer && (
-              <text
-                x={vw / 2}
-                y={vh / 2 + 13}
-                textAnchor="middle"
-                dominantBaseline="middle"
-                fill="#000"
-                fontSize={16}
-                fontWeight={700}
-                fontFamily="'Barlow Condensed', sans-serif"
-                letterSpacing="0.04em"
-                opacity={0.8}
-              >
-                {elapsedTimer}
-              </text>
-            )}
-          </g>
-        )}
-
-        {/* On-track cars — initial transform is 0,0; rAF loop updates imperatively */}
-        {carIds
-          .filter(id => !drivers[id]?.in_pit && !drivers[id]?.retired && !hasFinishedRace(drivers[id]?.laps_completed, totalLaps))
-          .map((driverId) => {
-            const color = teamColor(driverId)
-            const isTop3 = top3.includes(driverId)
-            const isSelected = selectedIds.includes(driverId)
-            const isDimmed = hasFocus && !isSelected
-            const r = isSelected ? 9 : 7
-            const showLabel = isSelected || isTop3
-            const inBattle = battles.some((battle) => battlePair(battle)?.includes(driverId))
-            const isFlashing = flashingIds.has(driverId)
+        {[...ids]
+          .sort((a, b) => selectedIds.indexOf(a) - selectedIds.indexOf(b))
+          .map((id) => {
+            const slot = selectedIds.indexOf(id)
+            const active = slot >= 0
+            const leader = id === classification[0]
+            const name = active ? (slot ? 'B ' : 'A ') + id : id
+            const priority = active ? 3 - slot : leader ? 1 : 0
             return (
               <g
-                key={driverId}
-                ref={registerCar(driverId)}
-                transform="translate(0,0)"
-                opacity={isDimmed ? 0.5 : 1}
+                key={id}
+                role="button"
+                aria-label={name}
+                aria-pressed={active}
+                tabIndex={0}
+                ref={registerCar(id)}
+                visibility="hidden"
+                data-priority={priority}
+                onMouseEnter={() => setHover(id)}
+                onMouseLeave={() => setHover(null)}
+                onFocus={() => setHover(id)}
+                onBlur={() => setHover(null)}
+                onClick={() => onSelectDriver?.(id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    onSelectDriver?.(id)
+                  }
+                }}
               >
-                {/* Overtake flash — white pulsing ring on the driver who just passed */}
-                {isFlashing && (
+                <circle r={10} fill="transparent" />
+                {flashingIds.has(id) && (
+                  <circle className="overtake-ring" r="9" stroke="#fff" strokeWidth="1.5" />
+                )}
+                {active && (
+                  <circle r="7" stroke={slot ? '#fff' : '#75e2ce'} strokeWidth="1.6" fill="#192326" />
+                )}
+                {leader ? (
+                  <path d="M0 -6 L6 0 L0 6 L-6 0 Z" fill={teamColor(id)} stroke="#fff" strokeWidth="1.4" />
+                ) : (
                   <circle
-                    className="overtake-ring"
-                    r={r + 8}
-                    fill="none"
-                    stroke="#ffffff"
-                    strokeWidth={2}
+                    r={active ? 4.7 : size.width < 440 ? 3.3 : 4.1}
+                    stroke="#0f1719"
+                    strokeWidth="1.5"
+                    fill={teamColor(id)}
                   />
                 )}
-                <circle
-                  r={r}
-                  fill={color}
-                  stroke={isSelected ? '#fff' : inBattle ? '#f2a900' : isTop3 ? '#fff' : 'none'}
-                  strokeWidth={isSelected || inBattle ? 2 : isTop3 ? 1.5 : 0}
-                />
-                {showLabel && (
-                  <text
-                    x={0}
-                    y={-13}
-                    textAnchor="middle"
-                    fill="#fff"
-                    fontSize={isSelected ? 15 : 14}
-                    fontStyle="italic"
-                    fontWeight={700}
-                    fontFamily="'Barlow Condensed', sans-serif"
-                    letterSpacing="0.04em"
-                  >
-                    {driverId}
+                {(active || leader || codes || hover === id) && (
+                  <text className="map-code" fill={active && !slot ? '#75e2ce' : '#fff'}>
+                    {leader && !active ? 'P1 ' + id : name}
                   </text>
                 )}
               </g>
             )
           })}
-
-        {/* Pit lane cars — in the pit pocket */}
-        {pitDrivers.map((driverId, i) => {
-          const color = teamColor(driverId)
-          const cx = PIT_BOX_X + 7 + i * PIT_CAR_SPACING
-          return (
-            <g key={driverId} transform={`translate(${cx},${PIT_BOX_CAR_Y})`}>
-              <circle r={7} fill={color} opacity={0.9} />
-              <text
-                x={0}
-                y={-11}
-                textAnchor="middle"
-                fill="#ffffff"
-                fontSize={9}
-                fontFamily="'Barlow Condensed', sans-serif"
-                fontWeight={700}
-                letterSpacing="0.04em"
-              >
-                {driverId}
-              </text>
-            </g>
-          )
-        })}
       </svg>
-
-      <span className="note">{positionsData
-        ? (lang === 'ru' ? 'ЗАПИСАННАЯ ТЕЛЕМЕТРИЯ' : 'RECORDED TELEMETRY')
-        : (lang === 'ru' ? 'СХЕМА · ИНТЕРПОЛЯЦИЯ' : 'SCHEMATIC · INTERPOLATED')}</span>
     </div>
   )
+  return full ? createPortal(map, document.body) : map
 })

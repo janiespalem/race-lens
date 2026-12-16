@@ -49,11 +49,11 @@ export const WIDGET_REGISTRY: Record<WidgetId, WidgetDefinition> = {
   },
   battles: {
     label: 'Battles', minW: 4, minH: 6, densities: ALL_DENSITIES, modes: BOTH_MODES,
-    initial: { x: 3, y: 0, w: 5, h: 7 }, visible: true,
+    initial: { x: 3, y: 14, w: 5, h: 7 }, visible: false,
   },
   track: {
     label: 'Track', minW: 4, minH: 6, densities: ['auto', 'full'], modes: BOTH_MODES,
-    initial: { x: 8, y: 0, w: 4, h: 7 }, visible: false,
+    initial: { x: 3, y: 0, w: 5, h: 7 }, visible: true,
   },
   insights: {
     label: 'Insights', minW: 3, minH: 6, densities: ALL_DENSITIES, modes: BOTH_MODES,
@@ -201,9 +201,9 @@ export function resetWorkspace(mode: WorkspaceMode, storage?: WorkspaceStorage):
 export function readMobileCenter(storage?: WorkspaceStorage): MobileCenter {
   try {
     const value = storageOrBrowser(storage).getItem(MOBILE_CENTER_KEY)
-    return value === 'track' ? 'track' : 'battles'
+    return value === 'battles' ? 'battles' : 'track'
   } catch {
-    return 'battles'
+    return 'track'
   }
 }
 
@@ -325,7 +325,7 @@ export function workspaceAction(
   atMs?: number,
 ): { focusIds: string[]; seekMs: number | null } {
   const ids = [...new Set(driverIds.map((id) => id.trim()).filter(Boolean))]
-  const focusIds = source === 'battle' ? ids.slice(0, 2) : ids.slice(0, 1)
+  const focusIds = source !== 'strategy' ? ids.slice(0, 2) : ids.slice(0, 1)
   return {
     focusIds,
     seekMs: source === 'feed' && mode === 'replay' && Number.isFinite(atMs) ? atMs! : null,

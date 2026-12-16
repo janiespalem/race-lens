@@ -1,11 +1,11 @@
 /**
- * REST snapshot loading for scrub / initial load. Fetches state + insights as a
+ * REST snapshot loading for scrub / initial load. Fetches state as a
  * critical batch, then feed/battles/commentary as best-effort. Uses a request
  * sequence guard so stale responses never overwrite newer ones.
  */
 import { useCallback, useLayoutEffect, useRef } from 'react'
 import { getBattles, getCommentary, getFeed, getInsights, getState } from '../../api/client'
-import type { Insight, RaceState } from '../../api/types'
+import type { RaceState } from '../../api/types'
 import type { Lang, Level } from './replayTypes'
 import type { ReplaySetters } from './replaySetters'
 
@@ -30,12 +30,9 @@ export function useSnapshotLoader(sessionId: string | null, set: ReplaySetters) 
       set.setFeedError(null)
 
       let nextState: RaceState
-      let nextInsights: { insights: Insight[] }
+
       try {
-        ;[nextState, nextInsights] = await Promise.all([
-          getState(sessionId, nextAtMs),
-          getInsights(sessionId, nextAtMs),
-        ])
+        nextState = await getState(sessionId, nextAtMs)
       } catch (err) {
         if (seq !== requestSeq.current) return
         set.setError(err instanceof Error ? err.message : 'Could not load replay state')
@@ -46,21 +43,34 @@ export function useSnapshotLoader(sessionId: string | null, set: ReplaySetters) 
       if (seq !== requestSeq.current) return
       // Update atomically — never clear before new data arrives to avoid flicker
       set.setState(nextState)
-      set.setInsights(nextInsights.insights)
+      set.setInsights(nextState.active_insights ?? [])
+      void getInsights(sessionId, nextAtMs)
+        .then((r) => {
+          if (seq === requestSeq.current) set.setInsights(r.insights)
+        })
+        .catch(() => undefined)
       set.setAtMs(nextState.at_ms)
 
       const ms = nextState.at_ms
       const feedProm = getFeed(sessionId, ms, 30, nextLang)
-        .then((r) => { if (seq === requestSeq.current) { set.setFeed(r.items); set.setFeedError(null) } })
+        .then((r) => {
+          if (seq === requestSeq.current) {
+            set.setFeed(r.items)
+            set.setFeedError(null)
+          }
+        })
         .catch((err: unknown) => {
-          if (seq === requestSeq.current)
-            set.setFeedError(err instanceof Error ? err.message : 'Feed unavailable')
+          if (seq === requestSeq.current) set.setFeedError(err instanceof Error ? err.message : 'Feed unavailable')
         })
       const battlesProm = getBattles(sessionId, ms)
-        .then((r) => { if (seq === requestSeq.current) set.setBattles(r.battles) })
+        .then((r) => {
+          if (seq === requestSeq.current) set.setBattles(r.battles)
+        })
         .catch(() => undefined)
       const commentaryProm = getCommentary(sessionId, ms, nextLang, nextLevel)
-        .then((r) => { if (seq === requestSeq.current) set.setCommentary(r.items) })
+        .then((r) => {
+          if (seq === requestSeq.current) set.setCommentary(r.items)
+        })
         .catch(() => undefined)
 
       await Promise.allSettled([feedProm, battlesProm, commentaryProm])

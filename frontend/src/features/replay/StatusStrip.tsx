@@ -47,7 +47,7 @@ export function StatusStrip({
       : '00:00'
   const restartTimer = restartCountdown(atMs, restartAtMs)
 
-  if (status === 'formation') {
+  if (status === "formation" && !greenFlag) {
     return (
       <div className="hazard hazard-formation">
         <span>{(lang === 'ru' ? 'ПРОГРЕВОЧНЫЙ КРУГ' : 'FORMATION LAP')}</span>
@@ -77,7 +77,7 @@ export function StatusStrip({
     )
   }
 
-  if (status === 'started') return null
+  if (status === 'started') return <div className='hazard hazard-green'>{lang==='ru'?'Трасса свободна':'Track clear'}</div>
 
   if (status === 'red_flag') {
     return (
